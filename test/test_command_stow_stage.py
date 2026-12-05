@@ -1477,3 +1477,135 @@ class TestStowTextDocuments(StowTestCase):
         self.assertEqual(out, str(stowed))
         self.assertFalse(Path(f'{stowed}.md').exists())
         self.assertEqual(stale.read_text(), 'stale')
+
+
+# #94: the date only through {date.year}
+YEAR_ONLY = '{date.year}/{project}/{label}'
+
+YEAR_DATA = {'date': '20261002', 'project': 'garden', 'label': 'plan'}
+
+YEAR_RESULT = {'data': YEAR_DATA, 'doctype': 'receipt',
+               'summary': 'A garden plan'}
+
+
+class TestStowYearOnlyPattern(StowTestCase):
+    """#94: a pattern that uses the date only through {date.year} keeps the
+    date as a field of the cabinet"""
+
+    @property
+    def stowed(self) -> Path:
+        return self.target / '2026' / 'garden' / 'plan.pdf'
+
+    def year_config(self, **extra):
+        return self.config(filez4eva_pattern=YEAR_ONLY, **extra)
+
+    def year_cabinets(self):
+        return self.config(filez4eva_cabinets={
+            'accounts': {'target': str(self.memories), 'pattern': PATTERN},
+            'projects': {'target': str(self.target),
+                         'pattern': YEAR_ONLY}})
+
+    def test_classify_proposes_the_date_and_review_shows_it(self):
+        source = self.make('Scan 1.PDF')
+        out, command, _, e, _ = self.run_command(
+            source, config=self.year_config(), keys='c', result=YEAR_RESULT)
+        schema = e.call_args.args[1]['properties']['data']
+        self.assertEqual(schema['required'], ['date', 'project', 'label'])
+        self.assertEqual(schema['properties']['date']['pattern'],
+                         r'^(\d{8})?$')
+        for line in ['Date: 20261002', 'Project: garden', 'Label: plan']:
+            self.assertIn(line, self.err)
+        self.assertEqual(out, str(self.stowed))
+        results = self.archived()
+        self.assertEqual(results['classify']['data'], YEAR_DATA)
+        self.assertEqual(results['review'],
+                         {'at': AT, 'cabinet': 'default', 'data': YEAR_DATA})
+
+    def test_update_prompts_for_the_date_and_checks_it(self):
+        self.make_document(classify=dict(CLASSIFY, data=YEAR_DATA))
+        out, _, gt, _, _ = self.run_command(
+            config=self.year_config(), keys='u',
+            answers=['2026-13-01', '20251231', 'garden', 'plan'])
+        self.assertEqual([p[0] for p in self.prompts(gt)],
+                         ['Date: ', 'Date: ', 'Project: ', 'Label: '])
+        self.assertIn('Date must match format YYYYMMDD', self.err)
+        self.assertEqual(out, str(self.target / '2025' / 'garden' /
+                                  'plan.pdf'))
+
+    def test_date_flag_sets_the_date(self):
+        source = self.make('Scan 1.PDF')
+        out, _, gt, e, _ = self.run_command(
+            source, config=self.year_config(), date='20261002',
+            field=['project=garden', 'label=plan'])
+        gt.assert_not_called()
+        e.assert_not_called()
+        self.assertEqual(out, str(self.stowed))
+        self.assertEqual(self.archived()['review'], {
+            'at': AT, 'input': True, 'cabinet': 'default',
+            'data': YEAR_DATA})
+
+    def test_invalid_date_flag_fails_before_anything_moves(self):
+        source = self.make('Scan 1.PDF')
+        with self.assertRaisesRegex(Filez4EvaError, 'Date must match format '
+                                    "YYYYMMDD: '20260231'"):
+            self.run_command(source, config=self.year_config(),
+                             date='20260231',
+                             field=['project=garden', 'label=plan'])
+        self.assertTrue(source.is_file())
+        self.assertFalse((self.target / '2026').exists())
+
+    def test_per_cabinet_pattern(self):
+        source = self.make('Scan 1.PDF')
+        out, _, _, _, _ = self.run_command(
+            source, config=self.year_cabinets(), cabinet='projects',
+            date='20261002', field=['project=garden', 'label=plan'])
+        self.assertEqual(out, str(self.stowed))
+
+    def test_stows_file_and_adjacent_transcript(self):
+        document = self.make_document(review={
+            'at': AT, 'cabinet': 'default', 'data': YEAR_DATA})
+        out, _, _, _, _ = self.run_command(config=self.year_config())
+        self.assertEqual(out, str(self.stowed))
+        self.assertEqual(self.stowed.read_text(), '%PDF fake')
+        self.assertTrue(Path(f'{self.stowed}.md').is_file())
+        self.assertFalse(document.exists())
+
+    def test_parallel_transcript(self):
+        self.make_document(review={
+            'at': AT, 'cabinet': 'default', 'data': YEAR_DATA})
+        root = self.dir / 'transcripts'
+        self.run_command(config=self.year_config(
+            filez4eva_transcripts_location='parallel',
+            filez4eva_transcripts_root=str(root)))
+        self.assertTrue(self.stowed.is_file())
+        self.assertFalse(Path(f'{self.stowed}.md').exists())
+        self.assertTrue((root / 'default' / '2026' / 'garden' /
+                         'plan.pdf.md').is_file())
+
+    def test_text_document_has_no_transcript(self):
+        document = self.make(f'{STAMP}.txt', 'notes', self.intake)
+        write_sidecar(document, {'results': {
+            'ingest': {'at': AT, 'original-name': 'a.txt', 'source': {}},
+            'transcribe': {'at': AT, 'raw': True, 'length': 5},
+            'review': {'at': AT, 'cabinet': 'default', 'data': YEAR_DATA}}})
+        out, _, _, _, _ = self.run_command(config=self.year_config())
+        stowed = self.target / '2026' / 'garden' / 'plan.txt'
+        self.assertEqual(out, str(stowed))
+        self.assertEqual(sorted(p.name for p in stowed.parent.iterdir()),
+                         ['plan.txt'])
+
+    def test_same_destination_is_never_overwritten(self):
+        # Another date in the same year lands on the same path
+        review = {'at': AT, 'cabinet': 'default', 'data': YEAR_DATA}
+        self.make_document(review=review)
+        second = self.make_document(f'{SECOND}.pdf', review=dict(
+            review, data=dict(YEAR_DATA, date='20260503')))
+        with self.assertRaisesRegex(Filez4EvaError,
+                                    '1 of 2 files failed to stow'):
+            self.run_command(config=self.year_config())
+        self.assertIn('File already exists', self.err)
+        self.assertEqual(self.stowed.read_text(), '%PDF fake')
+        self.assertTrue(second.is_file())
+        self.assertNotIn('stow', self.results(second))
+        self.assertEqual(sorted(p.name for p in self.stowed.parent.iterdir()),
+                         ['plan.pdf', 'plan.pdf.md'])

@@ -15,8 +15,8 @@ from filez4eva import Filez4EvaApp
 from filez4eva.command.stow_command import StowCommand
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import (
-    MAX_SUGGESTIONS, Field, load_store, normalize_value, record_values,
-    suggestions, values_path)
+    MAX_SUGGESTIONS, Field, check_pattern, load_store, normalize_value,
+    record_values, suggestions, values_path)
 from filez4eva.stow import Cabinet, Stower, remember_values
 
 from wizlib.command import CommandCancellation
@@ -500,6 +500,7 @@ class TestStowPattern(WizLibTestCase):
     """The destination layout, and the fields, come from the pattern"""
 
     CUSTOM = '{account}/{date.year}/{part}-{date}'
+    YEAR_ONLY = '{date.year}/{project}/{label}'
 
     def stow(self, target, pattern, source, name='b.txt',
              data={'account': 'j', 'part': 't'}):
@@ -620,11 +621,90 @@ class TestStowPattern(WizLibTestCase):
             self.assertEqual(Path(o.getvalue().strip()), actual)
 
     def test_missing_date_rejected(self):
-        self.assert_rejected('{account}/{part}', 'must contain {date}')
+        self.assert_rejected('{account}/{part}',
+                             'must contain a date placeholder ({date} or '
+                             '{date.year})')
 
-    def test_date_year_alone_rejected(self):
-        self.assert_rejected('{date.year}/{account}-{part}',
-                             'must contain {date}')
+    def test_missing_date_message_names_both_placeholders(self):
+        with self.assertRaises(Filez4EvaError) as cm:
+            check_pattern('{year}/{account}-{part}')
+        message = str(cm.exception)
+        self.assertIn('date placeholder', message)
+        self.assertIn('{date}', message)
+        self.assertIn('{date.year}', message)
+
+    def test_date_year_alone_accepted(self):
+        # #94: the date may appear only through {date.year}
+        self.assertEqual(check_pattern(self.YEAR_ONLY),
+                         ['date', 'project', 'label'])
+
+    def test_date_year_alone_stows(self):
+        with TemporaryDirectory() as source, \
+                TemporaryDirectory() as target:
+            n, r = self.stow(target, self.YEAR_ONLY, source,
+                             data={'project': 'garden', 'label': 'plan'})
+            expected = Path(target) / '2024/garden/plan.txt'
+            self.assertEqual(Path(r), expected)
+            self.assertEqual(expected.read_text(), 'a')
+            self.assertFalse(n.exists())
+
+    def test_date_year_alone_never_overwrites(self):
+        with TemporaryDirectory() as source, \
+                TemporaryDirectory() as target:
+            data = {'project': 'garden', 'label': 'plan'}
+            self.stow(target, self.YEAR_ONLY, source, data=data)
+            # Another document with the same values lands on the same path
+            with self.assertRaises(Filez4EvaError) as cm:
+                self.stow(target, self.YEAR_ONLY, source, name='c.txt',
+                          data=data)
+            self.assertIn('File already exists', str(cm.exception))
+            self.assertTrue((Path(source) / 'c.txt').is_file())
+            self.assertEqual(
+                (Path(target) / '2024/garden/plan.txt').read_text(), 'a')
+
+    def test_date_year_alone_fields(self):
+        a = Filez4EvaApp()
+        a.config = ConfigHandler.fake(filez4eva_target='/x',
+                                      filez4eva_pattern=self.YEAR_ONLY)
+        cabinet = Stower(a).resolve_cabinet()
+        self.assertEqual([f.name for f in cabinet.fields],
+                         ['date', 'project', 'label'])
+        self.assertTrue(cabinet.fields[0].is_date)
+
+    def test_date_year_alone_from_app(self):
+        with TemporaryDirectory() as target, \
+                TemporaryDirectory() as sd, \
+                patch('sys.stderr', StringIO()), \
+                patch('sys.stdout', o := StringIO()):
+            sp = Path(sd) / 'b.txt'
+            sp.write_text('a')
+            with NamedTemporaryFile('w+') as cf:
+                cf.write(f"filez4eva:\n  target: {target}\n"
+                         f"  pattern: '{self.YEAR_ONLY}'\n")
+                cf.seek(0)
+                start_stower(cf.name, str(sp), '--date', '20240213',
+                             '-f', 'project=garden', '-f', 'label=plan')
+            actual = Path(target) / '2024/garden/plan.txt'
+            self.assertEqual(actual.read_text(), 'a')
+            self.assertEqual(Path(o.getvalue().strip()), actual)
+
+    def test_date_year_alone_checks_the_date(self):
+        with TemporaryDirectory() as target, \
+                TemporaryDirectory() as sd, \
+                patch('sys.stderr', StringIO()), \
+                patch('sys.stdout', StringIO()):
+            sp = Path(sd) / 'b.txt'
+            sp.write_text('a')
+            with NamedTemporaryFile('w+') as cf:
+                cf.write(f"filez4eva:\n  target: {target}\n"
+                         f"  pattern: '{self.YEAR_ONLY}'\n")
+                cf.seek(0)
+                with self.assertRaises(Filez4EvaError) as cm:
+                    start_stower(cf.name, str(sp), '--date', '20240231',
+                                 '-f', 'project=garden', '-f', 'label=plan')
+            self.assertIn('Date must match format YYYYMMDD', str(cm.exception))
+            self.assertTrue(sp.is_file())
+            self.assertEqual(list(Path(target).iterdir()), [])
 
     def test_unknown_modifier_rejected(self):
         self.assert_rejected('{date.month}/{date}-{account}-{part}',
@@ -1372,6 +1452,26 @@ class TestStowCabinets(WizLibTestCase):
             self.assertEqual(self.files(b), ['j/2024/t-20240213.txt'])
             # The top-level pattern is the default for other cabinets
             self.assertEqual(self.files(a), ['20240213-j-t.txt'])
+
+    def test_per_cabinet_date_year_alone(self):
+        # #94: a cabinet's pattern may use the date only through {date.year}
+        with TemporaryDirectory() as a, TemporaryDirectory() as b:
+            config = (f"  cabinets:\n"
+                      f"    accounts:\n"
+                      f"      target: {a}\n"
+                      f"    projects:\n"
+                      f"      target: {b}\n"
+                      f"      pattern: '{TestStowPattern.YEAR_ONLY}'\n")
+            self.run_app(config, '-c', 'projects', '-d', '20240213',
+                         '-f', 'project=garden', '-f', 'label=plan')
+            self.assertEqual(self.files(b), ['2024/garden/plan.txt'])
+            self.assertEqual(self.files(a), [])
+
+    def test_per_cabinet_missing_date_rejected(self):
+        self.assert_config_rejected(
+            {'a': {'target': '/a'},
+             'b': {'target': '/b', 'pattern': '{project}/{label}'}},
+            'must contain a date placeholder ({date} or {date.year})')
 
     def test_cabinet_default_pattern(self):
         app = Filez4EvaApp()

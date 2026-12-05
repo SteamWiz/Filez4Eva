@@ -16,7 +16,8 @@ import yaml
 from filez4eva.error import Filez4EvaError
 
 
-# Every pattern must contain {date}; it has a fixed YYYYMMDD format
+# Every pattern must contain a date placeholder ({date} or {date.year});
+# the date has a fixed YYYYMMDD format
 DATE_FIELD = 'date'
 
 # Destination layout under the target when no pattern is configured
@@ -60,8 +61,9 @@ MAX_SUGGESTIONS = 100
 
 PATTERN_RULE = ('Pattern placeholders are field names like {title} '
                 '(lowercase letters, digits and underscores, starting with '
-                'a letter) or {date.year}; it must contain {date} and be a '
-                'relative path inside the target')
+                'a letter) or {date.year}; it must contain a date '
+                'placeholder ({date} or {date.year}) and be a relative path '
+                'inside the target')
 
 
 # Pattern parsing
@@ -130,8 +132,9 @@ def check_pattern(pattern) -> list:
     # {date.year}), sets its position
     placeholders = [part for part in parts if isinstance(part, Placeholder)]
     names = list(dict.fromkeys(part.name for part in placeholders))
-    if Placeholder(DATE_FIELD) not in placeholders:
-        raise error("must contain {date}")
+    if DATE_FIELD not in names:
+        raise error("must contain a date placeholder ({date} or "
+                    "{date.year})")
     pure = Path(pattern)
     if pure.is_absolute() or pattern.startswith('~') or '..' in pure.parts:
         raise error("must stay inside the target")
