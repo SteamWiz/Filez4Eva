@@ -2,6 +2,29 @@
 
 <!-- version list -->
 
+## v6.1.0 (2026-12-05)
+
+### Bug Fixes
+
+- **config**: Accept a pattern that uses the date only through {date.year} (#94)
+  ([#99](https://github.com/SteamWiz/Filez4Eva/pull/99),
+  [`069f1a5`](https://github.com/SteamWiz/Filez4Eva/commit/069f1a5721244e998181004b455b4f4659993296))
+
+- **stow**: Mirror the target under a cabinet's own transcripts root without a cabinet folder (#91)
+  ([#93](https://github.com/SteamWiz/Filez4Eva/pull/93),
+  [`2a71349`](https://github.com/SteamWiz/Filez4Eva/commit/2a713493e4821a7b2b655958e917064f7194a397))
+
+### Features
+
+- **review,stow**: Add --manual to file a document without AI (#100)
+  ([#101](https://github.com/SteamWiz/Filez4Eva/pull/101),
+  [`a5349de`](https://github.com/SteamWiz/Filez4Eva/commit/a5349de04deefeee29169f5d6e989092d1b3a4fc))
+
+- **transcribe**: Transcribe structured data as YAML with hyphen-separated-lower keys (#92)
+  ([#98](https://github.com/SteamWiz/Filez4Eva/pull/98),
+  [`4d61ac0`](https://github.com/SteamWiz/Filez4Eva/commit/4d61ac0dae893c384db7c66967aca3235f4f3b22))
+
+
 ## v6.0.0 (2026-11-03)
 
 ### Bug Fixes
