@@ -95,6 +95,10 @@ class TestTranscribePrompt(WizLibTestCase):
     def test_tabular_data_as_arrays(self):
         self.assertSays('as a YAML array, one item per row')
 
+    def test_each_table_in_its_own_block(self):
+        self.assertSays('Put each table in its own block',
+                        'every key has exactly one label')
+
     def test_hyphen_separated_lower_keys(self):
         self.assertSays('hyphen-separated-lower keys', '`invoice-number`',
                         '`unit-price`')

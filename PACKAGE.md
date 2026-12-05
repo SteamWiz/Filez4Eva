@@ -310,7 +310,7 @@ Headings and running prose are transcribed as Markdown. Structured data
 items) is transcribed as fenced YAML blocks instead of Markdown tables or
 lists, for machine readability. Each block is a YAML mapping: a table or a
 list of line items is a YAML array with one item per row, under a key that
-names it. Keys are hyphen-separated-lower (`invoice-number`, `unit-price`),
+names it, and each table has a block of its own. Keys are hyphen-separated-lower (`invoice-number`, `unit-price`),
 and each block ends with a `key-labels` mapping from every key in the block
 to the label as it appeared in the document:
 

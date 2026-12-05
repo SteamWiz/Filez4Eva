@@ -61,6 +61,8 @@ every row, column and value goes into the YAML.
 Rules for each YAML block:
 
 - The block is a YAML mapping.
+- Put each table in its own block, so that within a block every key has \
+exactly one label.
 - Represent tabular data (tables, line items) as a YAML array, one item \
 per row, under a key that names the table (e.g. `line-items`). Each item \
 is a mapping from the column keys to that row's values.
