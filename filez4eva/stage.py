@@ -181,12 +181,6 @@ def stage_line(doing: str, path: Path, results: dict = None) -> str:
         else f"{doing} {path.name}"
 
 
-def stage_result(path: Path, stage: str):
-    """Return results.<stage> from a document's sidecar, or None if that
-    stage hasn't run"""
-    return load_sidecar(path)['results'].get(stage)
-
-
 def record_result(path: Path, stage: str, result: dict):
     """Save results.<stage> in a document's sidecar, keeping the rest"""
     data = load_sidecar(path)
@@ -279,6 +273,13 @@ class StageCommand(Filez4EvaCommand):
     # Act only on documents whose earlier stages are all done
     only: bool = False
 
+    # True for the commands that take --manual (review and stow)
+    manual_ok: bool = False
+
+    # --manual: no transcribe or classify; the record is typed in at
+    # blank (or given) prompts
+    manual: bool = False
+
     # New files: a file or directory outside the intake. None for documents
     # already in the intake.
     path: str = None
@@ -349,6 +350,15 @@ class StageCommand(Filez4EvaCommand):
                 "one finishing before the next one starts. "
                 "With no path, the most advanced documents come first (the "
                 "latest stage they've had, then name order).")
+        if cls.manual_ok:
+            paragraphs.append(
+                "Manual: with --manual, nothing is transcribed or "
+                "classified, so no API key is needed and any file type "
+                "will do. The cabinet is chosen as above, then each field "
+                "of the cabinet is prompted for, blank or with its given "
+                "value, before the review menu; redo changes the cabinet "
+                "and prompts again. A classify result the document already "
+                "has is ignored and kept.")
         stowed = ", and Stowed to PATH after stowing" \
             if cls.stage == 'stow' else ''
         work = 'transcribes' if cls.stage == BATCH_STAGE \
@@ -390,6 +400,13 @@ class StageCommand(Filez4EvaCommand):
                 '--field', '-f', action='append', metavar='NAME=VALUE',
                 help="given data: the value of a field for every document "
                 "in the run (repeatable)")
+        if cls.manual_ok:
+            parser.add_argument(
+                '--manual', action='store_true',
+                help="file without the AI: no transcribe or classify (no API "
+                "key needed, any file type); type the record in at the "
+                "field prompts, which start blank (or with the given "
+                "values), then confirm it at the review menu")
         parser.add_argument(
             'path', nargs='?',
             help="new files: a file, or a directory (top level only), "
@@ -507,7 +524,9 @@ class StageCommand(Filez4EvaCommand):
         if saved in self.cabinets:
             values = self.given_for(self.cabinets[saved])
         before = given_values(results)
-        done = next((stage for stage in ('review', CLASSIFY)
+        # Under --manual, results.classify is ignored (and kept)
+        records = ('review',) if self.manual else ('review', CLASSIFY)
+        done = next((stage for stage in records
                      if isinstance(results.get(stage), dict)), None)
         record = results[done].get('data') if done else None
         record = record if isinstance(record, dict) else {}
@@ -748,10 +767,15 @@ class StageCommand(Filez4EvaCommand):
         for entry in work:
             current = entry[1]
             try:
-                if stage_result(current, transcriber.stage) is not None:
+                results = load_sidecar(current)['results']
+                if results.get(transcriber.stage) is not None:
                     if transcriber is self:
                         self.counts[self.already] += 1
-                elif stage_result(current, self.stage) is None:
+                # A reviewed document (e.g. reviewed with --manual) needs no
+                # transcript to be stowed; transcribe itself still runs on it
+                elif results.get(self.stage) is None and (
+                        transcriber is self
+                        or results.get('review') is None):
                     self.announce(transcriber.doing, current)
                     line = self.perform(transcriber, current)
                     if transcriber is self:
@@ -791,8 +815,12 @@ class StageCommand(Filez4EvaCommand):
                 if reached(results, self.stage):
                     self.counts[self.already] += 1
                     continue
+                # A reviewed document (e.g. reviewed with --manual) needs
+                # no transcript to be stowed
                 missing = [command for command in earlier
-                           if not reached(results, command.stage)]
+                           if not reached(results, command.stage)
+                           and (command.stage != BATCH_STAGE
+                                or results.get('review') is None)]
                 stages = [command.stage for command in missing] + \
                     [self.stage]
                 if missing and self.only and not (
@@ -803,8 +831,10 @@ class StageCommand(Filez4EvaCommand):
                 # A classified document still needing review gets the
                 # record too when its given data is complete (check_given
                 # passed, so it equals the classified values)
-                gives = CLASSIFY in stages or (
-                    'review' in stages and self.given_complete(results))
+                # Under --manual, nothing is classified: what is given is
+                # saved before review
+                gives = CLASSIFY in stages or ('review' in stages and (
+                    self.manual or self.given_complete(results)))
                 if gives and self.give(current, results):
                     self.counts[GIVEN_DONE] += 1
                     missing = [command for command in missing
@@ -836,6 +866,13 @@ class StageCommand(Filez4EvaCommand):
         stage (NotDone, counted under its label) or end the run early
         (StopRun)."""
         earlier = [command(self.app) for command in self.requires]
+        if self.manual:
+            # No transcribe or classify (so no AI configuration to check);
+            # review, inside stow's cycle, works manually too
+            earlier = [command for command in earlier
+                       if command.stage not in (BATCH_STAGE, CLASSIFY)]
+            for command in earlier:
+                command.manual = True
         # Check the earlier stages' configuration before any file is touched
         for command in earlier:
             command.handle_vals()
@@ -861,7 +898,8 @@ class StageCommand(Filez4EvaCommand):
         for command in earlier + [self]:
             # Documents recorded from complete given data come before the
             # stages that record stands in for
-            if command.stage == CLASSIFY:
+            if command.stage in GIVEN_STAGES \
+                    and GIVEN_DONE not in self.counts:
                 self.counts[GIVEN_DONE] = 0
             self.counts[command.done] = 0
             for label in command.outcomes:

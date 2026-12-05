@@ -67,13 +67,19 @@ class ReviewCommand(StageCommand):
         below). Values given for a document (see Given data below) are
         shown marked (given): confirm accepts them, update can change them,
         and redo keeps those the new cabinet has. Nothing is stowed. Prints
-        each reviewed document's path."""
+        each reviewed document's path.
+
+        With --manual, nothing is transcribed or classified: each field
+        of the cabinet is prompted for straight away, blank or with its
+        given value, as if update had been chosen, then the menu follows
+        (see Manual below)."""
     stage = 'review'
     done = 'Reviewed'
     doing = 'Reviewing'
     # show's heading is the stage line
     heading = True
     requires = (TranscribeCommand, ClassifyCommand)
+    manual_ok = True
 
     # No Enter default: every action takes its own key
     ACTION_CHOOSER = Chooser('', '', {'c': 'confirm', 'u': 'update',
@@ -194,13 +200,49 @@ class ReviewCommand(StageCommand):
             self._classifier = classifier
         return self._classifier
 
+    def blank(self, results: dict) -> dict:
+        """The proposal for a manual review (--manual): the document's
+        saved cabinet, and for each of its fields the value given for it
+        (results.given.data), or None. results.classify is not used.
+        Raises Filez4EvaError if there is no cabinet or it isn't
+        configured."""
+        name = saved_cabinet(results)
+        if name is None:
+            raise Filez4EvaError("No cabinet saved (results.given)")
+        given = given_values(results)
+        cabinet = self.cabinet_of({'cabinet': name})
+        given = {field.name: given[field.name] for field in cabinet.fields
+                 if field.name in given}
+        return {'cabinet': name, 'given': given,
+                'data': {field.name: given.get(field.name)
+                         for field in cabinet.fields}}
+
+    def enter(self, path: Path, results: dict, proposed: dict) -> dict:
+        """For a manual review: show the proposal, then prompt for its
+        fields as update does, and return the proposal with the values
+        entered (still marked (given) where they equal the given ones),
+        shown again for the menu. On empty input, return the proposal as it
+        was."""
+        self.show(path, results, proposed)
+        try:
+            review = self.update(proposed)
+        except CommandCancellation:
+            self.app.ui.send(path.name)
+            return proposed
+        given = {name: value for name, value in proposed['given'].items()
+                 if review['data'].get(name) == value}
+        entered = dict(proposed, data=review['data'], given=given)
+        self.show(path, results, entered)
+        return entered
+
     def redo(self, path: Path, proposed: dict) -> bool:
         """Change the document's cabinet and classify it again: with
         several cabinets, prompt for it (pre-filled with the current one);
         with one, use it. Save it as results.given, keeping the given
         values of fields the cabinet has, drop the old results.classify (in
         one write) and classify the document right away. Return False,
-        changing nothing, on empty input."""
+        changing nothing, on empty input. Under --manual, results.classify
+        is kept and nothing is classified."""
         if len(self.cabinets) == 1:
             name = next(iter(self.cabinets))
         else:
@@ -209,14 +251,17 @@ class ReviewCommand(StageCommand):
                 return False
         data = load_sidecar(path)
         cabinet = self.cabinets[name]
-        given = {field.name: proposed['given'][field.name]
-                 for field in cabinet.fields
-                 if field.name in proposed.get('given', {})}
+        before = given_values(data['results'])
+        given = {field.name: before[field.name] for field in cabinet.fields
+                 if field.name in before}
         data['results'][GIVEN] = {
             'at': ingest_command.now().isoformat(timespec='seconds'),
             'cabinet': name}
         if given:
             data['results'][GIVEN]['data'] = given
+        if self.manual:
+            write_sidecar(path, data)
+            return True
         data['results'].pop(CLASSIFY, None)
         write_sidecar(path, data)
         self.app.ui.send(stage_line(self.classifier.doing, path),
@@ -229,10 +274,15 @@ class ReviewCommand(StageCommand):
         operator's choice: confirm or update (record results.review, then
         the learned values, and return the document's path), redo
         (classify again, possibly for another cabinet, and show the new
-        proposal), skip, preview, delete or quit"""
+        proposal), skip, preview, delete or quit. Under --manual, the
+        fields are prompted for first, blank or with their given values,
+        and redo prompts again for the new cabinet's fields."""
         results = load_sidecar(path)['results']
-        proposed = proposal(results)
-        self.show(path, results, proposed)
+        if self.manual:
+            proposed = self.enter(path, results, self.blank(results))
+        else:
+            proposed = proposal(results)
+            self.show(path, results, proposed)
         while True:
             action = self.app.ui.get_option(self.ACTION_CHOOSER)
             if action == 'preview':
@@ -252,8 +302,12 @@ class ReviewCommand(StageCommand):
             elif action == 'redo':
                 if self.redo(path, proposed):
                     results = load_sidecar(path)['results']
-                    proposed = proposal(results)
-                    self.show(path, results, proposed)
+                    if self.manual:
+                        proposed = self.enter(path, results,
+                                              self.blank(results))
+                    else:
+                        proposed = proposal(results)
+                        self.show(path, results, proposed)
                 else:
                     self.app.ui.send(path.name)
                 continue

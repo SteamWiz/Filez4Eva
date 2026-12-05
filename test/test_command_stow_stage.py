@@ -1,6 +1,7 @@
 """Tests for the stow command (Stower, the stow logic it uses, is in
 test_stow.py)"""
 
+import os
 import shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -311,10 +312,29 @@ class TestStowing(StowTestCase):
         self.assertFalse(Path(f'{self.stowed}.md').exists())
 
     def test_only_needs_every_earlier_stage(self):
-        self.make_document(transcript=None, review=REVIEW)
+        self.make_document(transcript=None, classify=None)
         _, command, _, _, t = self.run_command(only=True)
         t.assert_not_called()
         self.assertEqual(command.status, 'Skipped 1 file (not transcribed)')
+
+    def test_reviewed_document_needs_no_transcript(self):
+        # #100: e.g. reviewed with --manual; stowed with no transcript,
+        # under --only or not, and never transcribed
+        for only in (True, False):
+            with self.subTest(only=only):
+                document = self.make_document(transcript=None, classify=None,
+                                              review=REVIEW)
+                _, command, _, e, t = self.run_command(
+                    only=only, transcribe=AssertionError,
+                    extract=AssertionError)
+                t.assert_not_called()
+                e.assert_not_called()
+                self.assertEqual(command.status, 'Stowed 1 file')
+                self.assertTrue(self.stowed.is_file())
+                self.assertFalse(Path(f'{self.stowed}.md').exists())
+                self.assertFalse(document.exists())
+                self.stowed.unlink()
+                (self.archive / f'{STAMP}.pdf.yml').unlink()
 
     def test_stowing_a_reviewed_document_leaves_counts_alone(self):
         # #75: values are counted when the record is reviewed, not here
@@ -1609,3 +1629,78 @@ class TestStowYearOnlyPattern(StowTestCase):
         self.assertNotIn('stow', self.results(second))
         self.assertEqual(sorted(p.name for p in self.stowed.parent.iterdir()),
                          ['plan.pdf', 'plan.pdf.md'])
+
+
+class TestStowManual(StowTestCase):
+    """#100: stow --manual files a document without the AI"""
+
+    def run_manual(self, path=None, **kwargs):
+        """Run with --manual and an AI that fails if called"""
+        return self.run_command(path, manual=True, transcribe=AssertionError,
+                                extract=AssertionError, **kwargs)
+
+    def test_new_file(self):
+        # AC 1, 3: `stow --manual -c accounts FILE`
+        source = self.make('bill.pdf')
+        out, command, gt, e, t = self.run_manual(
+            source, keys='c', answers=ANSWERS,
+            config=self.memories_cabinets(), cabinet='accounts')
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertNotIn('FILEZ4EVA_ANTHROPIC_KEY', os.environ)
+        self.assertEqual(out, str(self.stowed))
+        self.assertTrue(self.stowed.is_file())
+        self.assertFalse(Path(f'{self.stowed}.md').exists())
+        self.assertFalse(source.exists())
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
+        results = self.archived()
+        self.assertEqual(list(results),
+                         ['ingest', 'given', 'review', 'stow'])
+        self.assertEqual(results['review']['cabinet'], 'accounts')
+        self.assertEqual(command.status,
+                         'Ingested 1 file | Reviewed 1 file | Stowed 1 file')
+
+    def test_unsupported_file_type(self):
+        # AC 4
+        source = self.source / 'bundle.zip'
+        source.write_bytes(b'PK\x03\x04\x00\xff\x00')
+        out, _, _, _, _ = self.run_manual(source, keys='c', answers=ANSWERS)
+        stowed = self.target / '2026' / 'amazon' / '20261002-receipt.zip'
+        self.assertEqual(out, str(stowed))
+        self.assertEqual(stowed.read_bytes(), b'PK\x03\x04\x00\xff\x00')
+
+    def test_review_manual_then_stow(self):
+        # AC 2: a later stow (--only or not) stows with no prompt and no AI
+        for only in (True, False):
+            with self.subTest(only=only):
+                source = self.make('bill.pdf')
+                self.command_class = ReviewCommand
+                try:
+                    self.run_manual(source, keys='c', answers=ANSWERS)
+                finally:
+                    self.command_class = StowCommand
+                out, command, gt, e, t = self.run_command(
+                    only=only, transcribe=AssertionError,
+                    extract=AssertionError)
+                gt.assert_not_called()
+                self.assertEqual(out, str(self.stowed))
+                self.assertEqual(command.status, 'Stowed 1 file')
+                self.stowed.unlink()
+                shutil.rmtree(self.archive)
+
+    def test_complete_given_data(self):
+        source = self.make('bill.pdf')
+        out, command, gt, _, _ = self.run_manual(
+            source, date='20261002', field=['account=amazon', 'part=receipt'])
+        gt.assert_not_called()
+        self.assertEqual(out, str(self.stowed))
+        self.assertEqual(command.status,
+                         'Ingested 1 file | Given 1 file | Stowed 1 file')
+
+    def test_quit_stows_nothing(self):
+        document = self.make_document(classify=None, transcript=None)
+        _, command, _, _, _ = self.run_manual(keys='q', answers=ANSWERS)
+        self.assertTrue(document.is_file())
+        self.assertNotIn('review', self.results(document))
+        self.assertEqual(command.status, 'Quit')
