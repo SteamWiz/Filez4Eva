@@ -1287,3 +1287,269 @@ class TestReviewManual(ReviewTestCase):
         self.assertTrue(StowCommand.manual_ok)
         self.assertFalse(ClassifyCommand.manual_ok)
         self.assertFalse(TranscribeCommand.manual_ok)
+
+
+class TestReviewAgain(ReviewTestCase):
+    """#102: review --again NAME re-opens a document's saved review"""
+
+    REVIEW = {'at': '2026-10-01T09:00:00-07:00', 'cabinet': 'default',
+              'data': {'date': '20261001', 'account': 'amazon',
+                       'part': 'old'}}
+
+    NEW = ['20261002', 'amazon', 'receipt-2']
+
+    def reviewed(self, name=f'{STAMP}.pdf', **kwargs):
+        return self.make_document(name, review=self.REVIEW, **kwargs)
+
+    def sidecar(self, document):
+        return Path(f'{document}.yml').read_text()
+
+    def test_update_replaces_the_review(self):
+        # AC 1: shown as a proposal from classify, with the menu
+        document = self.reviewed()
+        out, command, gt, e, t = self.run_command(
+            keys='u', answers=self.NEW, again=document.name)
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertEqual(out, str(document))
+        self.assertEqual(command.status, 'Reviewed 1 file')
+        self.assertEqual(self.prompts(gt)[0], ('Date: ', [], '20261002'))
+        for line in [f'Reviewing {STAMP}.pdf (Scan 1.PDF)',
+                     'Summary: Amazon.ca order receipt for a USB hub',
+                     'Part: receipt',
+                     '(c)onfirm (u)pdate (r)edo (x)skip (p)review '
+                     '(d)elete (q)uit', 'Reviewed']:
+            self.assertIn(line, self.err)
+        self.assertEqual(self.results(document)['review'], {
+            'at': AT, 'cabinet': 'default',
+            'data': {'date': '20261002', 'account': 'amazon',
+                     'part': 'receipt-2'}})
+
+    def test_confirm_replaces_the_review(self):
+        document = self.reviewed()
+        _, command, gt, _, _ = self.run_command(keys='c',
+                                                again=document.name)
+        gt.assert_not_called()
+        self.assertEqual(self.results(document)['review'], {
+            'at': AT, 'cabinet': 'default', 'data': DATA})
+
+    def test_other_results_kept(self):
+        # AC 2
+        document = self.reviewed()
+        before = self.results(document)
+        self.run_command(keys='u', answers=self.NEW, again=document.name)
+        after = self.results(document)
+        self.assertEqual(list(after), list(before))
+        for stage in ['ingest', 'transcribe', 'given', 'classify']:
+            self.assertEqual(after[stage], before[stage])
+
+    def test_given_data_kept_and_shown(self):
+        # AC 2: given values stay as they are, marked (given)
+        document = self.make_document(review=self.REVIEW)
+        data = read_sidecar(document)
+        data['results']['given']['data'] = {'date': '20261002'}
+        write_sidecar(document, data)
+        self.run_command(keys='u', answers=self.NEW, again=document.name)
+        self.assertIn('Date: 20261002 (given)', self.err)
+        self.assertEqual(self.results(document)['given'], {
+            'at': AT, 'cabinet': 'default', 'data': {'date': '20261002'}})
+
+    def test_redo_still_reclassifies(self):
+        # AC 2
+        document = self.reviewed()
+        _, command, _, e, _ = self.run_command(keys='rc',
+                                               again=document.name)
+        e.assert_called_once()
+        self.assertEqual(self.results(document)['review']['data'], DATA)
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_only_the_named_document(self):
+        document = self.reviewed()
+        other = self.make_document(f'{SECOND}.pdf')
+        out, command, _, _, _ = self.run_command(keys='c',
+                                                 again=document.name)
+        self.assertEqual(out, str(document))
+        self.assertNotIn('review', self.results(other))
+
+    def test_path_to_the_document(self):
+        document = self.reviewed()
+        out, _, _, _, _ = self.run_command(keys='c', again=str(document))
+        self.assertEqual(out, str(document))
+
+    def test_recorded_from_given_data_is_classified_first(self):
+        # A review recorded straight from complete given data has no
+        # classify: the document is classified for the menu, with no give
+        document = self.make_document(classify=None)
+        data = read_sidecar(document)
+        data['results']['given'] = {'at': AT, 'cabinet': 'default',
+                                    'data': DATA}
+        data['results']['review'] = {'at': AT, 'input': True,
+                                     'cabinet': 'default', 'data': DATA}
+        write_sidecar(document, data)
+        _, command, _, e, t = self.run_command(
+            keys='u', answers=self.NEW, again=document.name)
+        t.assert_not_called()
+        e.assert_called_once()
+        self.assertIn('Part: receipt (given)', self.err)
+        results = self.results(document)
+        self.assertEqual(results['review']['data']['part'], 'receipt-2')
+        self.assertNotIn('input', results['review'])
+        self.assertIn('classify', results)
+        self.assertEqual(command.status,
+                         'Classified 1 file | Reviewed 1 file')
+
+    def test_reviewed_without_transcript_is_transcribed_first(self):
+        # Reviewed with --manual: the AI re-review transcribes and
+        # classifies it, as for a document with no review
+        document = self.make_document(classify=None, transcript=None,
+                                      review=self.REVIEW)
+        _, command, _, e, t = self.run_command(keys='c',
+                                               again=document.name)
+        t.assert_called_once()
+        e.assert_called_once()
+        results = self.results(document)
+        self.assertIn('transcribe', results)
+        self.assertEqual(results['review']['data'], DATA)
+        self.assertEqual(
+            command.status,
+            'Transcribed 1 file | Classified 1 file | Reviewed 1 file')
+
+    def test_manual(self):
+        # AC 4: no AI; blank prompts; classify ignored and kept
+        document = self.reviewed()
+        _, command, gt, e, t = self.run_command(
+            keys='c', answers=self.NEW, again=document.name, manual=True,
+            extract=AssertionError, transcribe=AssertionError)
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
+        results = self.results(document)
+        self.assertEqual(results['review']['data']['part'], 'receipt-2')
+        self.assertEqual(results['classify'], CLASSIFY)
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_manual_without_transcript(self):
+        document = self.make_document(classify=None, transcript=None,
+                                      review=self.REVIEW)
+        _, command, _, _, _ = self.run_command(
+            keys='c', answers=self.NEW, again=document.name, manual=True,
+            extract=AssertionError, transcribe=AssertionError)
+        self.assertNotIn('transcribe', self.results(document))
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_quit_keeps_the_old_review(self):
+        # AC 5
+        document = self.reviewed()
+        before = self.sidecar(document)
+        out, command, _, _, _ = self.run_command(keys='q',
+                                                 again=document.name)
+        self.assertEqual(out, '')
+        self.assertEqual(command.status, 'Quit')
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_skip_keeps_the_old_review(self):
+        document = self.reviewed()
+        before = self.sidecar(document)
+        _, command, _, _, _ = self.run_command(keys='x',
+                                               again=document.name)
+        self.assertEqual(command.status, 'Skipped 1 file')
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_empty_update_then_quit_keeps_the_old_review(self):
+        document = self.reviewed()
+        before = self.sidecar(document)
+        self.run_command(keys='uq', answers=[''], again=document.name)
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_interrupt_keeps_the_old_review(self):
+        document = self.reviewed()
+        before = self.sidecar(document)
+        with patch.object(ReviewCommand, 'update',
+                          side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_command(keys='u', again=document.name)
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_manual_quit_keeps_the_old_review(self):
+        document = self.reviewed()
+        before = self.sidecar(document)
+        self.run_command(keys='q', answers=[''], again=document.name,
+                         manual=True)
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_not_in_intake(self):
+        # AC 6
+        document = self.reviewed()
+        before = self.sidecar(document)
+        with self.assertRaisesRegex(
+                Filez4EvaError, '--again nope.pdf: not a document ingested '
+                'in the intake'):
+            self.run_command(again='nope.pdf')
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_outside_intake(self):
+        source = self.make('scan.pdf')
+        with self.assertRaisesRegex(Filez4EvaError, '--again .*: not a '
+                                    'document ingested'):
+            self.run_command(again=str(source))
+        self.assertTrue(source.is_file())
+
+    def test_no_saved_review(self):
+        document = self.make_document()
+        before = self.sidecar(document)
+        with self.assertRaisesRegex(
+                Filez4EvaError, f'{STAMP}.pdf has no saved review to '
+                're-open'):
+            self.run_command(again=document.name, extract=AssertionError)
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_not_with_a_path_ingested_or_only(self):
+        document = self.reviewed()
+        before = self.sidecar(document)
+        source = self.make('scan.pdf')
+        for vals, label in [({'path': source}, 'a path'),
+                            ({'ingested': [document.name]}, '--ingested'),
+                            ({'only': True}, '--only')]:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(
+                        Filez4EvaError, f"can't be combined with {label}"):
+                    self.run_command(again=document.name, **vals)
+        self.assertEqual(self.sidecar(document), before)
+        self.assertTrue(source.is_file())
+
+    def test_not_with_given_data(self):
+        document = self.reviewed()
+        before = self.sidecar(document)
+        for vals in [{'date': '20261002'}, {'cabinet': 'default'},
+                     {'field': ['part=x']},
+                     {'stdin': 'data:\n  part: x\n'}]:
+            with self.subTest(vals=vals):
+                with self.assertRaisesRegex(
+                        Filez4EvaError, "can't be combined with given data"):
+                    self.run_command(again=document.name, **vals)
+        self.assertEqual(self.sidecar(document), before)
+
+    def test_needs_a_name(self):
+        # AC 6: never the whole intake
+        from test.test_app import start
+        _, err, code = start('review', '--again')
+        self.assertNotEqual(code, 0)
+        self.assertIn('unrecognized arguments: review --again', err)
+
+    def test_without_again_still_already_reviewed(self):
+        # AC 7
+        self.reviewed()
+        _, command, _, _, _ = self.run_command()
+        self.assertEqual(command.status,
+                         'Nothing to review (1 file already reviewed)')
+
+    def test_help(self):
+        from test.test_app import start
+        out, _, code = start('review', '--help')
+        self.assertEqual(code, 0)
+        out = ' '.join(out.split())
+        self.assertIn('--again NAME re-open the saved review', out)
+        self.assertIn('Again: with --again NAME', out)
+        for name in ['classify', 'stow']:
+            with self.subTest(name=name):
+                out, _, _ = start(name, '--help')
+                self.assertNotIn('--again', out)

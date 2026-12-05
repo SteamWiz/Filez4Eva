@@ -83,11 +83,12 @@ def new_files(path: Path, intake: Path) -> list:
     return top_level_documents(path, intake)[1]
 
 
-def find_ingested(name: str, intake: Path) -> Path:
-    """Return the document in the intake named by --ingested: a file name in
-    the intake, or a path to it. Raises Filez4EvaError if it isn't a
-    document ingested in the intake (a non-hidden regular file directly in
-    the intake, with its X.yml sidecar)."""
+def find_ingested(name: str, intake: Path, flag: str = '--ingested') -> Path:
+    """Return the document in the intake named by --ingested (or another
+    flag, e.g. review's --again, named in the error): a file name in the
+    intake, or a path to it. Raises Filez4EvaError if it isn't a document
+    ingested in the intake (a non-hidden regular file directly in the
+    intake, with its X.yml sidecar)."""
     given = Path(name).expanduser()
     if len(given.parts) == 1 and not given.is_absolute():
         path = intake / given
@@ -96,7 +97,7 @@ def find_ingested(name: str, intake: Path) -> Path:
     if path.name.startswith('.') or path.is_symlink() \
             or not in_intake(path, intake) or not is_ingested(path):
         raise Filez4EvaError(
-            f"--ingested {name}: not a document ingested in the intake "
+            f"{flag} {name}: not a document ingested in the intake "
             f"{intake}")
     return intake / path.name
 
@@ -287,6 +288,10 @@ class StageCommand(Filez4EvaCommand):
     # Names (or paths) of documents in the intake to work on, in order, from
     # repeated --ingested flags
     ingested: list = None
+
+    # The document whose saved review is re-opened (review --again), set
+    # by select; the run treats it as not reviewed yet (see outstanding)
+    reopened: Path = None
 
     # Cabinet given with --cabinet (or `cabinet` on stdin) for every
     # document in the run (stages after transcribe only)
@@ -738,6 +743,17 @@ class StageCommand(Filez4EvaCommand):
             f"Failed to {self.name} {document}{moved}: {error}",
             Emphasis.ERROR)
 
+    def outstanding(self, path: Path, results: dict) -> dict:
+        """A document's results as the run sees them: for the document
+        re-opened with review --again, without results.review, so the run
+        takes it through the stages it would need without one; otherwise
+        as they are. The sidecar keeps the review until a new one is
+        saved."""
+        if self.reopened is not None and path == self.reopened:
+            return {stage: result for stage, result in results.items()
+                    if stage != 'review'}
+        return results
+
     def ingest_all(self, work: list, intake: Path) -> list:
         """Ingest every new file (under --only, skip them all instead).
         Return the entries that are now in the intake."""
@@ -767,7 +783,8 @@ class StageCommand(Filez4EvaCommand):
         for entry in work:
             current = entry[1]
             try:
-                results = load_sidecar(current)['results']
+                results = self.outstanding(
+                    current, load_sidecar(current)['results'])
                 if results.get(transcriber.stage) is not None:
                     if transcriber is self:
                         self.counts[self.already] += 1
@@ -804,7 +821,9 @@ class StageCommand(Filez4EvaCommand):
         saved before it is classified (give). With complete given data, the
         record stands in for classify and review (also under --only), and
         for review alone on a document already classified with the same
-        values.
+        values. A document re-opened with review --again goes through the
+        stages it would need without its review (see outstanding), with no
+        give, so it always reaches the menu.
         StopRun from act ends the run."""
         for entry in work:
             document, current = entry
@@ -812,6 +831,11 @@ class StageCommand(Filez4EvaCommand):
             try:
                 results = load_sidecar(current)['results']
                 self.check_given(current, results)
+                # A document re-opened with review --again is taken as if
+                # it had no review yet
+                reopened = self.reopened is not None \
+                    and current == self.reopened
+                results = self.outstanding(current, results)
                 if reached(results, self.stage):
                     self.counts[self.already] += 1
                     continue
@@ -833,8 +857,11 @@ class StageCommand(Filez4EvaCommand):
                 # passed, so it equals the classified values)
                 # Under --manual, nothing is classified: what is given is
                 # saved before review
-                gives = CLASSIFY in stages or ('review' in stages and (
-                    self.manual or self.given_complete(results)))
+                # A re-opened document keeps its saved cabinet and given
+                # values as they are, and is never recorded without the menu
+                gives = not reopened and (
+                    CLASSIFY in stages or ('review' in stages and (
+                        self.manual or self.given_complete(results))))
                 if gives and self.give(current, results):
                     self.counts[GIVEN_DONE] += 1
                     missing = [command for command in missing
@@ -886,7 +913,7 @@ class StageCommand(Filez4EvaCommand):
         # With given data (--cabinet included), every document is checked
         # against it, even when there is nothing else to do
         if not self.path and not self.provided('cabinet') \
-                and not self.given_data:
+                and not self.given_data and self.reopened is None:
             done = sum(has_stage(document, self.stage) for document in todo)
             if done == len(todo):
                 self.status = (f"Nothing to {self.name} ({files(done)} "

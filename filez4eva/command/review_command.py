@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from subprocess import run
+from textwrap import fill
 
 from wizlib.command import CommandCancellation
 from wizlib.ui import Chooser
@@ -15,8 +16,9 @@ from filez4eva.command.transcribe_command import (
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import Field, normalize_value
 from filez4eva.stage import (
-    CLASSIFY, GIVEN, NotDone, StageCommand, StopRun, given_values,
-    load_sidecar, record_result, saved_cabinet, stage_line)
+    CLASSIFY, GIVEN, HELP_WIDTH, NotDone, StageCommand, StopRun,
+    find_ingested, given_values, load_sidecar, record_result, saved_cabinet,
+    stage_line)
 from filez4eva.stow import Stower, remember_values, valid_date
 
 
@@ -72,7 +74,10 @@ class ReviewCommand(StageCommand):
         With --manual, nothing is transcribed or classified: each field
         of the cabinet is prompted for straight away, blank or with its
         given value, as if update had been chosen, then the menu follows
-        (see Manual below)."""
+        (see Manual below).
+
+        With --again NAME, the saved review of that one document in the
+        intake is re-opened (see Again below)."""
     stage = 'review'
     done = 'Reviewed'
     doing = 'Reviewing'
@@ -91,9 +96,69 @@ class ReviewCommand(StageCommand):
     # default text, so the default ('No') must be listed first.
     DELETE_CHOOSER = Chooser('Delete?', 'No', {'N': 'No', 'Y': 'Yes'})
 
+    # --again NAME: the document in the intake whose saved review is
+    # re-opened
+    again: str = None
+
     # The classify command redo uses, built on first use (review also runs
     # inside stow's cycle, so it can't rely on run()'s earlier commands)
     _classifier = None
+
+    @classmethod
+    def add_args(cls, parser):
+        super().add_args(parser)
+        parser.description += '\n\n' + fill(
+            "Again: with --again NAME, the review already saved for that "
+            "document in the intake (e.g. one that failed to stow because "
+            "its destination exists) is re-opened: it is shown as for a "
+            "document not reviewed yet (transcribed and classified first if "
+            "it never was, unless --manual), with the same menu. The "
+            "confirmed or updated record replaces the saved review; until "
+            "then (quit, skip, or Ctrl-C) the old one stays. Not with a "
+            "path, --ingested, --only or given data.", HELP_WIDTH)
+        parser.add_argument(
+            '--again', metavar='NAME',
+            help="re-open the saved review of this document in the intake "
+            "(its file name there, or a path to it), e.g. to change the "
+            "values of one that failed to stow; the old review is kept "
+            "until the new one is saved")
+
+    def handle_vals(self):
+        super().handle_vals()
+        if self.again is None:
+            return
+        for clash, label in [(self.path, 'a path (new files)'),
+                             (self.ingested, '--ingested'),
+                             (self.only, '--only')]:
+            if clash:
+                raise Filez4EvaError(
+                    "--again re-opens the review of one document in the "
+                    f"intake; it can't be combined with {label}")
+
+    def read_given(self):
+        super().read_given()
+        if self.again is not None and (self.cabinet or self.given_data):
+            raise Filez4EvaError(
+                "--again re-opens a saved review; it can't be combined with "
+                "given data (--cabinet, --date, --field or a record on "
+                "stdin). Change the values at the menu instead.")
+
+    def select(self, intake: Path) -> tuple:
+        """With --again, just the named document, which must have a saved
+        review (it is then re-opened: see StageCommand.outstanding);
+        otherwise as for every stage command. Raises Filez4EvaError,
+        changing nothing, if the document isn't in the intake or has no
+        saved review."""
+        if self.again is None:
+            return super().select(intake)
+        document = find_ingested(self.again, intake, '--again')
+        if load_sidecar(document)['results'].get('review') is None:
+            raise Filez4EvaError(
+                f"--again {self.again}: {document.name} has no saved review "
+                f"to re-open (filez4eva review --ingested {document.name} "
+                "reviews it)")
+        self.reopened = document
+        return [document], None
 
     def show(self, path: Path, results: dict, proposed: dict):
         """Show the document's name and its proposed record, with the
