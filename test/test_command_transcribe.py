@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import os
+import re
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import yaml
 from kwark.ai import APIError, TRANSCRIBE_DISCLAIMER
+from kwark.ai import TRANSCRIBE_PROMPT as KWARK_PROMPT
 from wizlib.config_handler import ConfigHandler
 from wizlib.error import ConfigHandlerError
 from wizlib.test_case import WizLibTestCase
@@ -15,9 +17,9 @@ from wizlib.test_case import WizLibTestCase
 from filez4eva import Filez4EvaApp
 from filez4eva.command.ingest_command import read_sidecar, write_sidecar
 from filez4eva.command.transcribe_command import (
-    DEFAULT_MODEL, TranscribeCommand, format_transcript,
-    read_transcript_header, split_header, transcribe_file, transcript_body,
-    write_atomically)
+    DEFAULT_MODEL, LABELS_KEY, TRANSCRIBE_PROMPT, TranscribeCommand,
+    format_transcript, read_transcript_header, split_header,
+    transcribe_file, transcript_body, write_atomically)
 from filez4eva.error import Filez4EvaError
 from filez4eva.stage import find_ingested, new_files, resolve_path
 from test import plain
@@ -54,6 +56,75 @@ def old_transcript(sha256, model='old-model', body='# Old\n\nBody'):
 
 YAML_TABLE = '```yaml\n- item: USB hub\n  price: 10\n```'
 
+# The expected output in the prompt's example: its YAML data blocks
+PROMPT_EXAMPLE_OUTPUT = TRANSCRIBE_PROMPT.split('is transcribed as:\n\n')[1]
+
+HYPHEN_LOWER = re.compile(r'^[a-z0-9]+(-[a-z0-9]+)*$')
+
+
+def yaml_blocks(markdown):
+    """Return the parsed content of each fenced YAML block in Markdown"""
+    return [yaml.safe_load(block) for block in
+            re.findall(r'^```yaml\n(.*?)^```$', markdown, re.M | re.S)]
+
+
+class TestTranscribePrompt(WizLibTestCase):
+    """The prompt Filez4Eva sends with every file the model transcribes"""
+
+    def assertSays(self, *phrases):
+        flat = ' '.join(TRANSCRIBE_PROMPT.split())
+        for phrase in phrases:
+            self.assertIn(phrase, flat)
+
+    def test_differs_from_kwark_default(self):
+        self.assertNotEqual(TRANSCRIBE_PROMPT, KWARK_PROMPT)
+
+    def test_full_transcription_as_before(self):
+        self.assertSays('verbatim and in full',
+                        'describe them precisely',
+                        'may consist exclusively of description')
+
+    def test_structured_data_as_yaml_instead_of_markdown(self):
+        self.assertSays(
+            'Transcribe all structured data as fenced YAML code blocks',
+            'instead of Markdown tables or lists',
+            'tables, form-style label/value fields',
+            'line items',
+            'Never write a Markdown table')
+
+    def test_tabular_data_as_arrays(self):
+        self.assertSays('as a YAML array, one item per row')
+
+    def test_hyphen_separated_lower_keys(self):
+        self.assertSays('hyphen-separated-lower keys', '`invoice-number`',
+                        '`unit-price`')
+
+    def test_key_label_mapping(self):
+        self.assertSays(f'`{LABELS_KEY}` mapping from each key used',
+                        'the label as it appeared in the document',
+                        'invoice-number: "Invoice No."')
+
+    def test_headings_and_prose_stay_markdown(self):
+        self.assertSays('Keep headings and running prose as Markdown')
+
+    def test_example_shows_the_expected_form(self):
+        self.assertNotIn('|', PROMPT_EXAMPLE_OUTPUT)
+        fields, table = yaml_blocks(PROMPT_EXAMPLE_OUTPUT)
+        self.assertEqual(fields['invoice-number'], '1234')
+        self.assertEqual(fields[LABELS_KEY]['invoice-number'], 'Invoice No.')
+        self.assertIsInstance(table['line-items'], list)
+        self.assertEqual(len(table['line-items']), 2)
+        self.assertEqual(table['line-items'][0]['unit-price'], '$10.00')
+        for block in (fields, table):
+            labels = block[LABELS_KEY]
+            keys = {k for k in block if k != LABELS_KEY}
+            for value in block.values():
+                if isinstance(value, list):
+                    keys |= {k for row in value for k in row}
+            self.assertEqual(set(labels), keys)
+            for key in keys | {LABELS_KEY}:
+                self.assertRegex(key, HYPHEN_LOWER)
+
 
 class TestTranscribeFile(WizLibTestCase):
     """The in-place transcription with the sha256 cache, used by the
@@ -79,7 +150,7 @@ class TestTranscribeFile(WizLibTestCase):
         self.assertEqual(target, self.target)
         self.assertEqual(status, 'Transcribed')
         t.assert_called_once_with(self.source, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         front, rest = split_transcript(self.target.read_text())
         self.assertEqual(list(front), ['source', 'sha256', 'model',
                                        'transcribed'])
@@ -95,7 +166,7 @@ class TestTranscribeFile(WizLibTestCase):
         with patch(TRANSCRIBE, return_value='x') as t:
             self.run_file('claude-x', 'sk-test')
         t.assert_called_once_with(self.source, model='claude-x',
-                                  api_key='sk-test')
+                                  api_key='sk-test', prompt=TRANSCRIBE_PROMPT)
         front, _ = split_transcript(self.target.read_text())
         self.assertEqual(front['model'], 'claude-x')
 
@@ -210,6 +281,15 @@ class TestTranscribeFile(WizLibTestCase):
         self.assertEqual(transcript_body(text), markdown)
         old = old_transcript('abc', body=markdown)
         self.assertEqual(transcript_body(old), markdown)
+
+    def test_body_of_yaml_data_blocks_round_trips(self):
+        markdown = PROMPT_EXAMPLE_OUTPUT
+        with patch(TRANSCRIBE, return_value=markdown):
+            self.run_file()
+        text = self.target.read_text()
+        self.assertEqual(read_transcript_header(self.target)['sha256'],
+                         self.sha)
+        self.assertEqual(transcript_body(text), markdown.strip('\n'))
 
     def test_header_only_counts_on_the_first_line(self):
         late = (f"{DISCLAIMER}\n```yaml\nsource: a.pdf\nsha256: abc\n```\n"
@@ -330,7 +410,7 @@ class TestTranscribeCommand(TranscribeTestCase):
         transcript = self.intake / f'{STAMP}.pdf.md'
         self.assertFalse(source.exists())
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertEqual(result, str(transcript))
         self.assertEqual(command.status,
                          'Ingested 1 file | Transcribed 1 file')
@@ -375,7 +455,7 @@ class TestTranscribeCommand(TranscribeTestCase):
         with patch(TRANSCRIBE, return_value='Body') as t:
             result, command, _ = self.run_command()
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertEqual(result, f'{document}.md')
         self.assertEqual(command.status, 'Transcribed 1 file')
         self.assertEqual(sorted(p.name for p in archived.parent.iterdir()),
@@ -408,7 +488,7 @@ class TestTranscribeCommand(TranscribeTestCase):
         with patch(TRANSCRIBE, return_value='x') as t:
             self.run_command()
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertTrue(transcript.read_text().endswith('\nx\n'))
         self.assertEqual(self.intake_names(), [
             '.hidden', f'{STAMP}.png', f'{STAMP}.png.md', f'{STAMP}.png.yml'])
@@ -419,7 +499,7 @@ class TestTranscribeCommand(TranscribeTestCase):
         with patch(TRANSCRIBE, return_value='x') as t:
             _, command, err = self.run_command()
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertTrue(stray.exists())
         self.assertFalse(Path(f'{stray}.yml').exists())
         self.assertIn(f'Not ingested: {stray}', err)
@@ -473,7 +553,7 @@ class TestTranscribeCommand(TranscribeTestCase):
             out, err, code = self.run_app('--ingested', document.name)
         self.assertEqual(code, 0)
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertEqual(out.strip(), f'{document}.md')
         self.assertEqual(plain(err), f'Transcribing {document.name} '
                          '(orig.pdf)\nTranscribed 1 file\n')
@@ -517,7 +597,8 @@ class TestTranscribeCommand(TranscribeTestCase):
         with patch(TRANSCRIBE, return_value='x') as t:
             _, command, _ = self.run_command(self.source)
         new = self.intake / '20261025-140307-043.pdf'
-        t.assert_called_once_with(new, model=DEFAULT_MODEL, api_key=None)
+        t.assert_called_once_with(new, model=DEFAULT_MODEL, api_key=None,
+                                  prompt=TRANSCRIBE_PROMPT)
         self.assertEqual(command.status,
                          'Ingested 1 file | Transcribed 1 file')
         self.assertEqual(list(read_sidecar(document)['results']), ['ingest'])
@@ -593,7 +674,7 @@ class TestTranscribeCommand(TranscribeTestCase):
         with patch(TRANSCRIBE, return_value='x') as t:
             _, command, err = self.run_command(only=True)
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
-                                  api_key=None)
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertTrue(stray.exists())
         self.assertIn(f'Not ingested: {stray}', err)
         self.assertEqual(command.status, 'Transcribed 1 file')
@@ -927,7 +1008,8 @@ class TestTranscribeSettings(TranscribeTestCase):
             os.environ.pop('FILEZ4EVA_TRANSCRIBE_MODEL', None)
             self.run_app(self.file, config_text=config, debug=True)
         t.assert_called_once_with(self.document, model='claude-from-file',
-                                  api_key='sk-from-op')
+                                  api_key='sk-from-op',
+                                  prompt=TRANSCRIBE_PROMPT)
         op.assert_called_once()
         self.assertEqual(op.call_args.args[0],
                          ['op', 'read', 'op://vault/anthropic/credential'])
