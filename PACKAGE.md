@@ -80,6 +80,9 @@ How the stages fit together:
   `--ingested`); classification fills in only the rest, and with every
   value given there is no model call and no review. See
   [Given data](#given-data).
+- **`--manual`** on `review` or `stow` files documents without the AI: no
+  transcription or classification, just prompts for the cabinet's fields.
+  See [Filing without the AI](#filing-without-the-ai).
 
 ### Which documents, in what order
 
@@ -655,7 +658,9 @@ Other rules:
   checked before any file is touched.
 
 Nothing is stowed: the document stays in the intake. To review and stow in
-one pass, use [`stow`](#stowing-files).
+one pass, use [`stow`](#stowing-files). To type a record in without the
+AI, use `review --manual` (see
+[Filing without the AI](#filing-without-the-ai)).
 
 ### Stowing Files
 
@@ -735,8 +740,9 @@ nothing is asked).
   the file, its transcript or its archived `X.yml` would go, the document
   fails before anything moves and stays in the intake.
 - `--only` stows only documents already ingested, transcribed, classified
-  and reviewed. Any other file is left as it is, with a note on stderr
-  (e.g. `Skipped FILE: not reviewed yet`), and counted in the status, e.g.
+  and reviewed (a reviewed document needs no transcript, e.g. one reviewed
+  with [`--manual`](#filing-without-the-ai)). Any other file is left as it
+  is, with a note on stderr (e.g. `Skipped FILE: not reviewed yet`), and counted in the status, e.g.
   `Skipped 1 file (not reviewed)`. Nothing is ingested, transcribed,
   classified or reviewed. So `filez4eva review --ingested NAME` followed by
   `filez4eva stow --only` stows just the reviewed documents, without any
@@ -751,6 +757,47 @@ nothing is asked).
 The status on stderr counts the files, e.g.
 `Reviewed 2 files | Stowed 3 files | Skipped 1 file`, with `Quit` at the end
 if you quit.
+
+### Filing without the AI
+
+When you already know where a file goes, `--manual` on `review` or `stow`
+skips transcription and classification and goes straight to the field
+prompts:
+
+```bash
+filez4eva stow --manual -c accounts ~/Desktop/bill.pdf
+```
+
+This ingests the file, prompts for each field of the `accounts` cabinet
+(as [update](#reviewing-files) does, but with blank prompts), shows the
+record and the review menu, and on confirm stows the file. No model is
+called and no API key is needed, so any file type will do (e.g. a `.zip`
+that can't be transcribed).
+
+- **Which documents:** the same as without the flag: a path (new files),
+  the documents in the intake, or `--ingested NAME`.
+- **Cabinet:** chosen as usual: the one already saved for the document,
+  `-c NAME`, the only cabinet, or a `Cabinet:` prompt.
+- **Prompts:** every field starts blank, except values
+  [given](#given-data) with `--date`, `--field` or stdin, which pre-fill
+  their prompts. With the cabinet and every field given, there are no
+  prompts: the record is saved as reviewed, as without the flag. Empty
+  input at a prompt goes to the menu with nothing entered.
+- **Menu:** after the fields are entered, the record is shown with the
+  usual menu. Confirm and update work as usual (confirm refuses a missing
+  value, e.g. `Missing: date. Use (u)pdate.`). Redo changes the cabinet and
+  prompts again for the new cabinet's fields, without classifying.
+- **Already classified:** a document's `results.classify` isn't used to
+  fill the prompts, and is kept in its sidecar. A transcript it already
+  has stays as it is.
+- **Afterwards:** the document is like any other reviewed one:
+  `results.review` in its sidecar (and the [learned values](#learned-values)
+  recorded), no `results.classify` and no transcript. `review --manual`
+  doesn't stow; a later `stow` (or `stow --only`) stows it without prompts
+  and without transcribing it. A later `transcribe --ingested NAME` can
+  still transcribe it before it is stowed.
+
+`transcribe` and `classify` don't take `--manual`.
 
 ### Given data
 
@@ -916,12 +963,19 @@ classify command:
 
 review command:
 - `--only`: Review only documents already ingested, transcribed and
-  classified; skip other files
+  classified; skip other files (with `--manual`: ingested)
+- `--manual`: No transcription or classification; type each record in at
+  blank (or given) prompts (see
+  [Filing without the AI](#filing-without-the-ai))
 
 stow command:
 - `--only`: Stow only documents already ingested, transcribed, classified
   and reviewed; skip other files (with complete given data: ingested and
   transcribed)
+- `--manual`: No transcription or classification; type each record in at
+  blank (or given) prompts, then stow it, e.g.
+  `filez4eva stow --manual -c accounts ~/Desktop/bill.pdf` (see
+  [Filing without the AI](#filing-without-the-ai))
 
 ## Configuration
 

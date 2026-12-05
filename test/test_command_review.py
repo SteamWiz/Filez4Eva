@@ -1091,3 +1091,199 @@ class TestReviewLearnedValues(ReviewTestCase):
         _, command, _, _, _ = self.run_command(stdin=stdin)
         self.assertIn('Already reviewed 1 file', command.status)
         self.assertEqual(self.store(), store)
+
+
+class TestReviewManual(ReviewTestCase):
+    """#100: review --manual skips transcribe and classify and goes
+    straight to the field prompts, blank or with the given values"""
+
+    def run_manual(self, path=None, **kwargs):
+        """Run with --manual and an AI that fails if called"""
+        return self.run_command(path, manual=True, transcribe=AssertionError,
+                                extract=AssertionError, **kwargs)
+
+    def test_new_file(self):
+        # AC 2, 3, 5: ingested, prompted blank, reviewed; no AI, no key
+        source = self.make('Scan 1.PDF')
+        out, command, gt, e, t = self.run_manual(source, keys='c',
+                                                 answers=ANSWERS)
+        document = self.intake / f'{STAMP}.pdf'
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertNotIn('FILEZ4EVA_ANTHROPIC_KEY', os.environ)
+        self.assertEqual(out, str(document))
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
+        results = self.results(document)
+        self.assertEqual(list(results), ['ingest', 'given', 'review'])
+        self.assertEqual(results['review'], {
+            'at': AT, 'cabinet': 'default', 'data': DATA})
+        self.assertEqual(results['given'], {'at': AT, 'cabinet': 'default'})
+        self.assertEqual(self.intake_names(),
+                         [f'{STAMP}.pdf', f'{STAMP}.pdf.yml'])
+        self.assertEqual(command.status, 'Ingested 1 file | Reviewed 1 file')
+        for line in ['Date: (none)', 'Date: 20261002', 'Account: amazon',
+                     'Reviewed']:
+            self.assertIn(line, self.err)
+
+    def test_no_ai_configuration_needed(self):
+        # AC 3: classify's configuration (doctypes) is never checked
+        self.make_document(classify=None, transcript=None)
+        config = self.config()
+        del config['filez4eva_doctypes']
+        _, command, _, e, t = self.run_manual(keys='c', answers=ANSWERS,
+                                              config=config)
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_unsupported_file_type(self):
+        # AC 4: transcribe can't handle a zip; manual review doesn't need it
+        source = self.source / 'bundle.zip'
+        source.write_bytes(b'PK\x03\x04\x00\xff\x00')
+        out, command, _, _, _ = self.run_manual(source, keys='c',
+                                                answers=ANSWERS)
+        document = self.intake / f'{STAMP}.zip'
+        self.assertEqual(out, str(document))
+        self.assertEqual(self.results(document)['review']['data'], DATA)
+
+    def test_transcribe_later(self):
+        # AC 5: a later transcribe run still works on the document
+        from filez4eva.command.transcribe_command import TranscribeCommand
+        document = self.make_document(classify=None, transcript=None)
+        self.run_manual(keys='c', answers=ANSWERS)
+        self.command_class = TranscribeCommand
+        _, command, _, _, t = self.run_command(ingested=[document.name])
+        t.assert_called_once()
+        self.assertEqual(command.status, 'Transcribed 1 file')
+        results = self.results(document)
+        self.assertIn('transcribe', results)
+        self.assertEqual(results['review']['data'], DATA)
+        self.assertTrue(Path(f'{document}.md').is_file())
+
+    def test_given_values_prefill(self):
+        # AC 6
+        document = self.make_document(classify=None, transcript=None)
+        _, _, gt, _, _ = self.run_manual(
+            keys='c', answers=ANSWERS, date='20261002',
+            field=['part=receipt'])
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', [], '20261002'), ('Account: ', ['amazon']),
+            ('Part: ', [], 'receipt')])
+        results = self.results(document)
+        self.assertEqual(results['given']['data'],
+                         {'date': '20261002', 'part': 'receipt'})
+        self.assertEqual(results['review']['data'], DATA)
+        self.assertIn('Date: 20261002 (given)', self.err)
+
+    def test_complete_given_data_skips_review(self):
+        document = self.make_document(classify=None, transcript=None)
+        out, command, gt, _, _ = self.run_manual(
+            date='20261002', field=['account=amazon', 'part=receipt'])
+        gt.assert_not_called()
+        self.assertEqual(out, str(document))
+        self.assertEqual(command.status, 'Given 1 file')
+        self.assertTrue(self.results(document)['review']['input'])
+
+    def test_existing_classify_ignored_and_kept(self):
+        # AC 6: a value differing from results.classify isn't a conflict
+        document = self.make_document()
+        _, command, gt, _, _ = self.run_manual(
+            keys='c', answers=['20261003', 'Royal Bank', 'statement'],
+            field=['part=statement'])
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']),
+            ('Part: ', [], 'statement')])
+        results = self.results(document)
+        self.assertEqual(results['classify'], CLASSIFY)
+        self.assertEqual(results['transcribe']['transcript'],
+                         f'{STAMP}.pdf.md')
+        self.assertEqual(results['review']['data'], {
+            'date': '20261003', 'account': 'royal-bank',
+            'part': 'statement'})
+        self.assertNotIn('Summary:', self.err)
+
+    def test_given_value_still_checked_against_review(self):
+        review = {'at': AT, 'cabinet': 'default', 'data': DATA}
+        self.make_document(review=review)
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_manual(date='20261003')
+        self.assertIn('already reviewed', self.err)
+
+    def test_redo_prompts_for_new_cabinet_without_ai(self):
+        # AC 6
+        document = self.make_document(classify=None, transcript=None)
+        _, command, gt, _, _ = self.run_manual(
+            keys='rc', config=self.two_cabinets(), cabinet='accounts',
+            date='20261002',
+            answers=ANSWERS + ['memories', '20261002', 'grandma-bday',
+                               'cake'])
+        self.assertEqual(self.prompts(gt)[3:], [
+            ('Cabinet: ', ['accounts', 'memories'], 'accounts'),
+            ('Date: ', [], '20261002'),
+            ('Event: ', ['grandma-bday']), ('Part: ', [])])
+        results = self.results(document)
+        self.assertEqual(results['given'], {
+            'at': AT, 'cabinet': 'memories', 'data': {'date': '20261002'}})
+        self.assertEqual(results['review'], {
+            'at': AT, 'cabinet': 'memories',
+            'data': {'date': '20261002', 'event': 'grandma-bday',
+                     'part': 'cake'}})
+        self.assertNotIn('classify', results)
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_redo_keeps_existing_classify(self):
+        document = self.make_document()
+        self.run_manual(keys='rc', answers=ANSWERS + ANSWERS)
+        results = self.results(document)
+        self.assertEqual(results['classify'], CLASSIFY)
+        self.assertEqual(results['review']['data'], DATA)
+
+    def test_empty_answer_then_confirm_refused(self):
+        # AC 6: the confirm rules are the same as for update
+        document = self.make_document(classify=None, transcript=None)
+        _, command, _, _, _ = self.run_manual(
+            keys='cu', answers=['', '2026-13-01'] + ANSWERS)
+        self.assertIn('Date required', self.err)
+        self.assertIn('Missing: date, account, part. Use (u)pdate.',
+                      self.err)
+        self.assertIn('Date must match format YYYYMMDD', self.err)
+        self.assertEqual(self.results(document)['review']['data'], DATA)
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_update_prefilled_with_entered_values(self):
+        document = self.make_document(classify=None, transcript=None)
+        _, _, gt, _, _ = self.run_manual(
+            keys='uc', answers=ANSWERS + ['20261003', 'amazon', 'receipt'])
+        self.assertEqual(self.prompts(gt)[3:], [
+            ('Date: ', [], '20261002'), ('Account: ', ['amazon'], 'amazon'),
+            ('Part: ', [], 'receipt')])
+        self.assertEqual(self.results(document)['review']['data']['date'],
+                         '20261003')
+
+    def test_skip(self):
+        document = self.make_document(classify=None, transcript=None)
+        _, command, _, _, _ = self.run_manual(keys='x', answers=ANSWERS)
+        self.assertNotIn('review', self.results(document))
+        self.assertEqual(command.status, 'Skipped 1 file')
+
+    def test_learned_values_recorded(self):
+        # AC 7
+        self.make_document(classify=None, transcript=None)
+        self.run_manual(keys='c', answers=['20261002', 'Royal Bank', 'x'])
+        store = yaml.safe_load(values_path(self.target).read_text())
+        self.assertEqual(store['account']['royal-bank']['count'], 1)
+
+    def test_only_reviews_untranscribed_documents(self):
+        document = self.make_document(classify=None, transcript=None)
+        _, command, _, _, _ = self.run_manual(keys='c', answers=ANSWERS,
+                                              only=True)
+        self.assertEqual(command.status, 'Reviewed 1 file')
+        self.assertIn('review', self.results(document))
+
+    def test_flag_only_on_review_and_stow(self):
+        from filez4eva.command.classify_command import ClassifyCommand
+        from filez4eva.command.stow_command import StowCommand
+        from filez4eva.command.transcribe_command import TranscribeCommand
+        self.assertTrue(ReviewCommand.manual_ok)
+        self.assertTrue(StowCommand.manual_ok)
+        self.assertFalse(ClassifyCommand.manual_ok)
+        self.assertFalse(TranscribeCommand.manual_ok)

@@ -75,11 +75,18 @@ class StowCommand(StageCommand):
         document is stowed with that record, with no model call and no
         prompt, e.g. `dest=$(filez4eva stow -d 20240213 -f title=receipt
         file.pdf)`. Otherwise the model fills in the other fields and the
-        record is reviewed as usual (see Given data below)."""
+        record is reviewed as usual (see Given data below).
+
+        With --manual, nothing is transcribed or classified: the fields
+        are typed in at prompts and confirmed at the review menu, then the
+        document is stowed, e.g. `filez4eva stow --manual -c accounts
+        ~/Desktop/bill.pdf` (see Manual below). A reviewed document needs
+        no transcript to be stowed."""
     stage = 'stow'
     done = 'Stowed'
     doing = 'Stowing'
     requires = (TranscribeCommand, ClassifyCommand, ReviewCommand)
+    manual_ok = True
 
     def stower(self, path: Path, review: dict, raw: bool = False) -> Stower:
         """A Stower for the document, with the reviewed cabinet, date and
@@ -103,7 +110,8 @@ class StowCommand(StageCommand):
         results.review: move the file and its transcript to the cabinet
         (never overwriting anything), record results.stow, then move X.yml
         to the archive. A text document (results.transcribe with `raw:
-        true`) moves without a transcript. Return the destination path."""
+        true`), or one never transcribed, moves without a transcript.
+        Return the destination path."""
         results = load_sidecar(path)['results']
         review = confirmed(results, self.cabinets)
         sidecar = sidecar_path(path)
@@ -113,7 +121,10 @@ class StowCommand(StageCommand):
         if archived.exists():
             raise Filez4EvaError(f"File already exists at {archived}")
         archived.parent.mkdir(exist_ok=True)
-        targetpath = self.stower(path, review, is_raw(results)).stow()
+        # A text document is its own transcript; a document reviewed
+        # without one (e.g. with --manual) has none to move
+        untranscribed = is_raw(results) or results.get('transcribe') is None
+        targetpath = self.stower(path, review, untranscribed).stow()
         try:
             record_result(path, self.stage, {
                 'at': ingest_command.now().isoformat(timespec='seconds'),
