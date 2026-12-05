@@ -1704,3 +1704,41 @@ class TestStowManual(StowTestCase):
         self.assertTrue(document.is_file())
         self.assertNotIn('review', self.results(document))
         self.assertEqual(command.status, 'Quit')
+
+
+class TestStowAfterReviewAgain(StowTestCase):
+    """#102: a document that failed to stow because its destination exists
+    is unstuck with review --again"""
+
+    def test_review_again_then_stow(self):
+        # AC 3
+        document = self.make_document(review=REVIEW)
+        self.stowed.parent.mkdir(parents=True)
+        self.stowed.write_text('already here')
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_command()
+        self.assertIn('File already exists', self.err)
+        # Stowing again fails the same way; review says it's done
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_command()
+        self.command_class = ReviewCommand
+        _, command, _, _, _ = self.run_command()
+        self.assertEqual(command.status,
+                         'Nothing to review (1 file already reviewed)')
+        _, command, _, e, _ = self.run_command(
+            keys='u', answers=['20261002', 'amazon', 'receipt-2'],
+            again=document.name)
+        e.assert_not_called()
+        self.assertEqual(command.status, 'Reviewed 1 file')
+        self.command_class = StowCommand
+        free = self.stowed.with_name('20261002-receipt-2.pdf')
+        out, command, gt, e, _ = self.run_command()
+        gt.assert_not_called()
+        e.assert_not_called()
+        self.assertNotIn('(c)onfirm', self.err)
+        self.assertEqual(out, str(free))
+        self.assertTrue(free.is_file())
+        self.assertEqual(self.stowed.read_text(), 'already here')
+        self.assertEqual(command.status, 'Stowed 1 file')
+        self.assertEqual(self.archived()['review']['data']['part'],
+                         'receipt-2')

@@ -83,6 +83,9 @@ How the stages fit together:
 - **`--manual`** on `review` or `stow` files documents without the AI: no
   transcription or classification, just prompts for the cabinet's fields.
   See [Filing without the AI](#filing-without-the-ai).
+- **`review --again NAME`** re-opens the saved review of one document in the
+  intake, e.g. one that failed to stow because its destination exists. See
+  [Reviewing a document again](#reviewing-a-document-again).
 
 ### Which documents, in what order
 
@@ -636,7 +639,9 @@ Other rules:
 
 - A document that already has `results.review` isn't offered again
   (counted as `Already reviewed 1 file`; if every document has it, the
-  status is `Nothing to review (1 file already reviewed)`).
+  status is `Nothing to review (1 file already reviewed)`). To review it
+  again, use `--again` (see
+  [Reviewing a document again](#reviewing-a-document-again)).
 - With [complete given data](#given-data) (the cabinet and every field),
   a document isn't classified or shown: the record is saved as
   `results.review` with `input: true`, and counted as `Given`.
@@ -661,6 +666,60 @@ Nothing is stowed: the document stays in the intake. To review and stow in
 one pass, use [`stow`](#stowing-files). To type a record in without the
 AI, use `review --manual` (see
 [Filing without the AI](#filing-without-the-ai)).
+
+#### Reviewing a document again
+
+To change the record of a document that was already reviewed but is still
+in the intake (not stowed yet), re-open its review by name:
+
+```bash
+filez4eva review --again 20261025-140307-042.pdf
+```
+
+`NAME` is the document's file name in the intake, or a path to it, as for
+`--ingested`. The document is shown as if it had never been reviewed: the
+proposed record from `results.classify` (with the [given](#given-data)
+values marked), then the usual menu (confirm, update, redo, skip, preview,
+delete, quit). A document that was never classified (e.g. one reviewed with
+`--manual`, or recorded from complete given data) is transcribed and
+classified first, as for any document without a review. Add `--manual` to
+re-review without the AI: the prompts start blank (or with the given
+values), as in [Filing without the AI](#filing-without-the-ai).
+
+- The confirmed or updated record replaces `results.review` in the sidecar,
+  and the document's path is printed on stdout. The transcript,
+  `results.classify`, the given data and the ingest record stay as they
+  are; redo still classifies the document again, as usual.
+- The old review is kept until the new one is saved: quit, skip, empty
+  input at a prompt or Ctrl-C leave the old `results.review` in place (and,
+  unless you chose redo, the sidecar as it was).
+- `--again` works on that one document only and always needs a `NAME`; it
+  never re-opens the whole intake. It can't be combined with a path,
+  `--ingested`, `--only` or given data (`--cabinet`, `--date`, `--field` or
+  a record on stdin); change the values at the menu instead.
+- A `NAME` that isn't a document in the intake (e.g. one already stowed),
+  or a document with no saved review, is an error and nothing changes
+  (review a document with no review with `--ingested NAME`).
+- The [learned values](#learned-values) of the new record are recorded when
+  it is saved, as for any review.
+
+Without `--again`, `review` still reports an already reviewed document as
+`Already reviewed`.
+
+#### Recovering a document that failed to stow
+
+If `stow` fails for a document, e.g. with
+`File already exists at .../20261002-receipt.pdf` because another file
+already has its destination, the document stays in the intake with its
+review, and every `stow` fails it the same way. To give it a free
+destination, re-open its review and change the values (e.g. the part):
+
+```bash
+filez4eva review --again 20261025-140307-042.pdf   # (u)pdate the values
+filez4eva stow --ingested 20261025-140307-042.pdf  # stowed, no questions
+```
+
+`stow` then stows it with the new record, without reviewing it again.
 
 ### Stowing Files
 
@@ -738,7 +797,8 @@ nothing is asked).
 - The cabinet and field values come from `results.review`.
 - An existing file is never overwritten. If something already exists where
   the file, its transcript or its archived `X.yml` would go, the document
-  fails before anything moves and stays in the intake.
+  fails before anything moves and stays in the intake (see
+  [Recovering a document that failed to stow](#recovering-a-document-that-failed-to-stow)).
 - `--only` stows only documents already ingested, transcribed, classified
   and reviewed (a reviewed document needs no transcript, e.g. one reviewed
   with [`--manual`](#filing-without-the-ai)). Any other file is left as it
@@ -967,6 +1027,10 @@ review command:
 - `--manual`: No transcription or classification; type each record in at
   blank (or given) prompts (see
   [Filing without the AI](#filing-without-the-ai))
+- `--again NAME`: Re-open the saved review of this document in the intake
+  (its file name there, or a path to it); the old review is kept until the
+  new one is saved. Not with a path, `--ingested`, `--only` or given data
+  (see [Reviewing a document again](#reviewing-a-document-again))
 
 stow command:
 - `--only`: Stow only documents already ingested, transcribed, classified
