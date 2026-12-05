@@ -303,6 +303,46 @@ fenced block are still read the same way: their `sha256` is still checked,
 so they aren't transcribed again, and later stages still read their
 Markdown. The header stays in the transcript when it is stowed.
 
+#### Structured data as YAML
+
+Headings and running prose are transcribed as Markdown. Structured data
+(tables, form-style label/value fields such as `Invoice No.: 1234`, and line
+items) is transcribed as fenced YAML blocks instead of Markdown tables or
+lists, for machine readability. Each block is a YAML mapping: a table or a
+list of line items is a YAML array with one item per row, under a key that
+names it. Keys are hyphen-separated-lower (`invoice-number`, `unit-price`),
+and each block ends with a `key-labels` mapping from every key in the block
+to the label as it appeared in the document:
+
+````markdown
+```yaml
+invoice-number: "1234"
+date: "2026-03-01"
+key-labels:
+  invoice-number: "Invoice No."
+  date: "Date"
+```
+
+```yaml
+line-items:
+  - item: "USB hub"
+    qty: 2
+    unit-price: "$10.00"
+key-labels:
+  line-items: "Line items (untitled table)"
+  item: "Item"
+  qty: "Qty"
+  unit-price: "Unit Price"
+```
+````
+
+This is what Filez4Eva asks the model for; the output isn't checked or
+rewritten, so it's best-effort: a block may not parse, or a key may not
+follow the rule. The same label isn't guaranteed the same key across
+documents. Transcripts written before this format aren't converted; a
+document already transcribed keeps its transcript as it is. Text documents
+are unaffected, as they aren't transcribed (see below).
+
 The path can be a file, a directory, or left out:
 
 ```bash

@@ -38,6 +38,80 @@ RAW = 'raw'
 # Status label for text documents (`Not transcribed 1 file (text)`)
 TEXT_DONE = ('Not transcribed', 'text')
 
+# Key in each YAML data block of a transcript that maps every other key in
+# the block to the label as it appeared in the document
+LABELS_KEY = 'key-labels'
+
+# The instructions sent with every file the model transcribes, in place of
+# Kwark's default prompt: the same full transcription, but with all
+# structured data as YAML (see PACKAGE.md, Transcribing Files). Best-effort:
+# the model's output is not checked or rewritten.
+TRANSCRIBE_PROMPT = f"""\
+Transcribe the contents of the file to Markdown, verbatim and in full. \
+Keep headings and running prose as Markdown. If there are visual elements \
+such as diagrams, describe them precisely. If the file is mostly or \
+entirely an image, the Markdown may consist exclusively of description.
+
+Transcribe all structured data as fenced YAML code blocks (```yaml ... \
+```), instead of Markdown tables or lists. Structured data means tables, \
+form-style label/value fields (e.g. "Invoice No.: 1234", "Total: $56.00") \
+and line items. Never write a Markdown table. Leave out none of the data: \
+every row, column and value goes into the YAML.
+
+Rules for each YAML block:
+
+- The block is a YAML mapping.
+- Represent tabular data (tables, line items) as a YAML array, one item \
+per row, under a key that names the table (e.g. `line-items`). Each item \
+is a mapping from the column keys to that row's values.
+- Write label/value fields as keys and values of the mapping.
+- Use hyphen-separated-lower keys: lower-case words joined by hyphens, \
+with no spaces, underscores, punctuation or capitals (e.g. \
+`invoice-number`, `unit-price`, `due-date`). Derive each key from the \
+label, column heading or table title in the document.
+- End the block with a `{LABELS_KEY}` mapping from each key used in the \
+block (table names included) to the label as it appeared in the document, \
+quoted (e.g. `invoice-number: "Invoice No."`). For a key with no label in \
+the document, describe what it holds instead.
+- Copy values as they appear in the document; quote any value that YAML \
+would otherwise change or misread (amounts with currency signs, \
+leading zeros, dates, codes, values containing `: ` or `#`).
+
+Example. A document with this label/value block and table:
+
+    Invoice No.: 1234
+    Date: 2026-03-01
+
+    Item        Qty   Unit Price
+    USB hub     2     $10.00
+    Cable       1     $5.50
+
+is transcribed as:
+
+```yaml
+invoice-number: "1234"
+date: "2026-03-01"
+{LABELS_KEY}:
+  invoice-number: "Invoice No."
+  date: "Date"
+```
+
+```yaml
+line-items:
+  - item: "USB hub"
+    qty: 2
+    unit-price: "$10.00"
+  - item: "Cable"
+    qty: 1
+    unit-price: "$5.50"
+{LABELS_KEY}:
+  line-items: "Line items (untitled table)"
+  item: "Item"
+  qty: "Qty"
+  unit-price: "Unit Price"
+```
+"""
+
 
 def file_sha256(path: Path) -> str:
     """Return the hex SHA-256 digest of a file, read in chunks"""
@@ -194,7 +268,8 @@ def transcribe_file(path: Path, model: str, api_key=None) -> tuple:
             return target, 'Unchanged'
     try:
         with ai_progress('Transcribing', 'Transcribed'):
-            markdown = transcribe(path, model=model, api_key=api_key)
+            markdown = transcribe(path, model=model, api_key=api_key,
+                                  prompt=TRANSCRIBE_PROMPT)
     except KwarkAIError as err:
         raise Filez4EvaError(f"Transcription failed: {err}") from err
     transcribed = datetime.now(timezone.utc).isoformat(timespec='seconds')
