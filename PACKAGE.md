@@ -30,6 +30,10 @@ Filez4Eva works in stages, one command for each:
 | [`review`](#reviewing-files) | Shows each proposed record, to confirm, update or redo with another cabinet | Yes, unless every value is [given](#given-data) |
 | [`stow`](#stowing-files) | Moves each confirmed document and its transcript (if it has one) into its cabinet, named by the cabinet's pattern | For documents not yet reviewed, unless every value is [given](#given-data) |
 
+One more command undoes a stow: [`unstow PATH`](#undoing-a-stow) puts a
+stowed document back in the intake, reviewed, e.g. to file it again after it
+was stowed with the wrong values.
+
 The main use case is two commands:
 
 ```bash
@@ -86,6 +90,9 @@ How the stages fit together:
 - **`review --again NAME`** re-opens the saved review of one document in the
   intake, e.g. one that failed to stow because its destination exists. See
   [Reviewing a document again](#reviewing-a-document-again).
+- **`unstow PATH`** undoes a stow: the document stowed at `PATH` goes back
+  to the intake, reviewed, so you can review it again and stow it with
+  other values. See [Undoing a stow](#undoing-a-stow).
 
 ### Which documents, in what order
 
@@ -699,7 +706,8 @@ values), as in [Filing without the AI](#filing-without-the-ai).
   a record on stdin); change the values at the menu instead.
 - A `NAME` that isn't a document in the intake (e.g. one already stowed),
   or a document with no saved review, is an error and nothing changes
-  (review a document with no review with `--ingested NAME`).
+  (review a document with no review with `--ingested NAME`). To re-open a
+  stowed document, [unstow](#undoing-a-stow) it first.
 - The [learned values](#learned-values) of the new record are recorded when
   it is saved, as for any review.
 
@@ -817,6 +825,73 @@ nothing is asked).
 The status on stderr counts the files, e.g.
 `Reviewed 2 files | Stowed 3 files | Skipped 1 file`, with `Quit` at the end
 if you quit.
+
+### Undoing a stow
+
+If a document was stowed with the wrong values (a wrong date, account or
+title, so the file and its transcript have the wrong name, or are in the
+wrong folder or cabinet), undo the stow by naming where it went:
+
+```bash
+filez4eva unstow ~/Dropbox/accounts/2026/amazon/20261002-receipt.pdf
+```
+
+`PATH` is where the file was stowed, or where its transcript was stowed
+(e.g. `.../20261002-receipt.pdf.md`); either one names the document. It is
+put back in the intake as it was just before it was stowed:
+
+- the file moves back to the intake under its name there (e.g.
+  `20261025-140307-042.pdf`), and its transcript `X.md` with it (a
+  [text document](#text-documents), or one never transcribed, has none);
+- its sidecar `X.yml` moves back from `<intake>/archive/` to the intake,
+  without `results.stow`. Everything else in it stays as it was: the saved
+  review, the transcript record, `results.classify`, the
+  [given](#given-data) data and the ingest record;
+- the values the review recorded in the cabinet's
+  [learned values](#learned-values) are taken back out: a value only this
+  document used is removed, and a value others used too counts one less.
+
+The document's name in the intake is printed on stdout (and, on stderr,
+`Unstowed PATH to` its path in the intake). Folders left empty where the
+file was stowed are left alone.
+
+#### Re-filing a document stowed with the wrong values
+
+Unstow it, re-open its review and correct the values, then stow it again:
+
+```bash
+filez4eva unstow ~/Dropbox/accounts/2026/amazon/20261002-receipt.pdf
+# prints 20261025-140307-042.pdf
+filez4eva review --again 20261025-140307-042.pdf   # (u)pdate the values
+filez4eva stow --ingested 20261025-140307-042.pdf  # stowed, no questions
+```
+
+The file and its transcript end up at the corrected destination, nothing is
+left at the old one, the sidecar is archived again, and the learned values
+count the corrected record only, as if the document had only ever been
+reviewed with it. To change the cabinet, choose redo at the review menu.
+See [Reviewing a document again](#reviewing-a-document-again).
+
+#### When unstow refuses
+
+`unstow` is all or nothing: on any of these it exits with an error and
+changes nothing (files, sidecars and the learned values are left as they
+were):
+
+- No sidecar in `<intake>/archive/` records `PATH` as stowed: e.g. a
+  mistyped path, or a document stowed before sidecars were archived (or
+  whose sidecar was removed), which can't be unstowed.
+- More than one archived sidecar records `PATH`.
+- The file or its transcript isn't where the sidecar says it was stowed,
+  e.g. it was renamed or moved by hand afterwards. `unstow` can't recover
+  it; move it back by hand.
+- The document's name, its `X.yml` or its `X.md` already exists in the
+  intake.
+- The sidecar's cabinet is no longer configured, or no longer holds the
+  stowed file (its target changed), or the learned values file can't be
+  read.
+
+`unstow` takes one `PATH` per run.
 
 ### Filing without the AI
 
@@ -1041,6 +1116,10 @@ stow command:
   `filez4eva stow --manual -c accounts ~/Desktop/bill.pdf` (see
   [Filing without the AI](#filing-without-the-ai))
 
+unstow command:
+- `PATH`: Where a document, or its transcript, was stowed; the document
+  goes back to the intake, reviewed (see [Undoing a stow](#undoing-a-stow))
+
 ## Configuration
 
 Create a `filez4eva.yml` file with:
@@ -1089,7 +1168,8 @@ before the intake is created or any file is moved.
 
 When [`stow`](#stowing-files) stows a document, its sidecar `X.yml` moves to
 `<intake>/archive/`. The stage commands only look at the top level of the
-intake, so archived sidecars are never documents. Nothing removes them.
+intake, so archived sidecars are never documents. Nothing removes them,
+except [`unstow`](#undoing-a-stow), which moves one back to the intake.
 
 ### The X.yml sidecar
 
@@ -1399,6 +1479,9 @@ account:
   nothing, and `stow` records nothing: a document's values stay counted
   even if stowing it later fails or it is deleted after review. Existing
   files aren't scanned, so the list starts empty.
+- [`unstow`](#undoing-a-stow) takes a stowed document's values back out
+  (one use each; a value left with none is removed, and `last_used` is left
+  as it is), so re-filing it with corrected values counts those instead.
 - Tab completion, and the AI model, are offered values used at least twice,
   most-used first, at most 100 per field. A value used once is remembered,
   but only offered once it is used again.

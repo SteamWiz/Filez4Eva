@@ -253,15 +253,21 @@ def load_cabinets(config) -> dict:
     return cabinets
 
 
+def learned_values(cabinet: Cabinet, data: dict) -> dict:
+    """The values in data (field name -> value) of the cabinet's learned
+    fields, as text: what remember_values records for a review, and what
+    unstow takes back out"""
+    return {field.name: str(data[field.name]) for field in cabinet.fields
+            if field.learned and data.get(field.name)}
+
+
 def remember_values(app, cabinet: Cabinet, data: dict):
     """Record one use of each value in data (field name -> value) of the
     cabinet's learned fields in its learned values store, when a record is
     accepted at review. A failure to read or write the store is reported
     as a warning and never raised, so it can't lose the review."""
-    learned = {field.name: str(data[field.name]) for field in cabinet.fields
-               if field.learned and data.get(field.name)}
     try:
-        record_values(cabinet.targetdir, learned)
+        record_values(cabinet.targetdir, learned_values(cabinet, data))
     except (OSError, UnicodeDecodeError, yaml.YAMLError,
             ValueError) as error:
         app.ui.send(

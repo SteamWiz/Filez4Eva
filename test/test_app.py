@@ -1,5 +1,5 @@
-"""The command set: the five stage commands, no default command, and no
-stow-file, scan-dir or process"""
+"""The command set: the five stage commands and unstow, no default
+command, and no stow-file, scan-dir or process"""
 
 from io import StringIO
 from unittest.mock import patch
@@ -23,10 +23,10 @@ def start(*args):
 
 class TestCommands(WizLibTestCase):
 
-    def test_the_five_commands(self):
+    def test_the_commands(self):
         names = {c.name for c in Filez4EvaApp.base.family_members('name')}
         self.assertEqual(names, {'ingest', 'transcribe', 'classify',
-                                 'review', 'stow'})
+                                 'review', 'stow', 'unstow'})
 
     def test_no_default_command(self):
         self.assertIsNone(Filez4EvaApp.base.default)
@@ -51,7 +51,7 @@ class TestCommands(WizLibTestCase):
         self.assertEqual(code, 1)
         self.assertIn('Unknown command None', err)
 
-    def test_help_lists_the_five_commands(self):
+    def test_help_lists_the_commands(self):
         out, _, code = start('--help')
         self.assertEqual(code, 0)
         self.assertEqual(set(Filez4EvaApp.commands), {
@@ -60,6 +60,8 @@ class TestCommands(WizLibTestCase):
             command = Filez4EvaApp.base.family_member('name', name)
             self.assertIn(f'  {name:<12}{command.summary}\n', out)
         self.assertLess(out.index('  ingest '), out.index('  stow '))
+        self.assertLess(out.index('  stow '), out.index('To undo a stow'))
+        self.assertLess(out.index('To undo a stow'), out.index('  unstow '))
         self.assertIn('Main use: `filez4eva classify -c NAME ~/Scans`, '
                       'then `filez4eva stow`. With several cabinets and no '
                       '-c, classify prompts for each document\'s cabinet.',
@@ -74,7 +76,9 @@ class TestCommands(WizLibTestCase):
                 ('classify', 'With several cabinets and no --cabinet, '
                  'classify prompts for each document'),
                 ('review', 'Nothing is stowed'),
-                ('stow', 'Given data (--cabinet, --date, --field')]:
+                ('stow', 'Given data (--cabinet, --date, --field'),
+                ('unstow', 'Undo a stow. PATH is where a document, or its '
+                 'transcript, was stowed.')]:
             with self.subTest(name=name):
                 out, _, code = start(name, '--help')
                 self.assertEqual(code, 0)
@@ -82,7 +86,9 @@ class TestCommands(WizLibTestCase):
                 # Ignore where argparse wraps the lines
                 out = ' '.join(out.split())
                 self.assertIn(text, out)
-                if name != 'ingest':
+                if name == 'unstow':
+                    self.assertIn('filez4eva review --again NAME', out)
+                elif name != 'ingest':
                     self.assertIn('Default: the documents already in the '
                                   'intake', out)
                     self.assertIn('a path in the intake is an error', out)
@@ -96,7 +102,7 @@ class TestCommands(WizLibTestCase):
                     self.assertEqual('Stowed to PATH' in out, name == 'stow')
                 else:
                     self.assertIn('an Ingesting FILE line on stderr', out)
-                if name in ['ingest', 'transcribe']:
+                if name in ['ingest', 'transcribe', 'unstow']:
                     self.assertNotIn('Order:', out)
                 else:
                     self.assertIn('transcribed first, in one batch', out)
@@ -136,6 +142,12 @@ class TestCommands(WizLibTestCase):
         out, _, _ = start('stow', '--help')
         self.assertIn('(ingest, transcribe, classify, review)',
                       ' '.join(out.split()))
+
+    def test_unstow_needs_a_path(self):
+        out, err, code = start('unstow')
+        self.assertEqual(out, '')
+        self.assertEqual(code, 1)
+        self.assertIn('unstow needs a PATH', err)
 
     def test_ingest_needs_a_path(self):
         out, err, code = start('ingest')
