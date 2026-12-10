@@ -356,6 +356,37 @@ def record_values(targetdir: Path, values: dict, today: Date = None):
         entry = entry if isinstance(entry, dict) else {}
         entries[value] = dict(entry, count=count_of(entry) + 1,
                               last_used=today.isoformat())
+    save_store(path, store)
+
+
+def forget_values(store: dict, values: dict) -> bool:
+    """Take one use of each value (a dict of field name -> value) back out
+    of a store read with read_store, in place: the reverse of
+    record_values. A value whose count drops to zero is removed, and a
+    field left with no values is removed too; last_used is left as it is.
+    A value that isn't in the store is passed over. Return True if the
+    store changed."""
+    changed = False
+    for name, value in values.items():
+        entries = store.get(name)
+        if not isinstance(entries, dict) or value not in entries:
+            continue
+        entry = entries[value]
+        count = count_of(entry) - 1
+        if count > 0:
+            entries[value] = dict(entry, count=count)
+        else:
+            del entries[value]
+            if not entries:
+                del store[name]
+        changed = True
+    return changed
+
+
+def save_store(path: Path, store: dict):
+    """Write a learned values store to path via a temporary file renamed
+    into place, so a synced target never sees a half-written file. Raises
+    OSError or yaml.YAMLError if it can't be written."""
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=path.parent, prefix='.values-',
                                     suffix='.tmp')

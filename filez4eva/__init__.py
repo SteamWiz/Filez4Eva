@@ -14,23 +14,32 @@ class Filez4EvaApp(WizApp):
     name = 'filez4eva'
     handlers = [StreamHandler, ConfigHandler, UIHandler]
 
-    # The commands, in stage order, for `filez4eva --help`
-    commands = ('ingest', 'transcribe', 'classify', 'review', 'stow')
+    # The stage commands, in stage order, for `filez4eva --help`
+    stages = ('ingest', 'transcribe', 'classify', 'review', 'stow')
+
+    # Every command, as listed in `filez4eva --help`: the stages, then
+    # unstow, which undoes a stow
+    commands = stages + ('unstow',)
 
     @classmethod
     def initialize(cls):
         super().initialize()
-        lines = []
-        for name in cls.commands:
+
+        def line(name):
             command = cls.base.family_member('name', name)
-            lines.append(f"  {name:<12}{command.summary}")
+            return f"  {name:<12}{command.summary}"
+        stages = [line(name) for name in cls.stages]
+        others = [line(name) for name in cls.commands
+                  if name not in cls.stages]
         cls.parser.formatter_class = RawDescriptionHelpFormatter
         cls.parser.description = '\n'.join([
             'Shift scans, photos and other files into structured folders,',
-            'in stages:', '', *lines, '',
-            'Each command but ingest takes a file, a directory or nothing',
+            'in stages:', '', *stages, '',
+            'Each stage but ingest takes a file, a directory or nothing',
             '(every document in the intake), and runs the earlier stages a',
             'document lacks first, unless --only is given.', '',
+            'To undo a stow, e.g. to file a document again with other',
+            'values:', '', *others, '',
             'Main use: `filez4eva classify -c NAME ~/Scans`, then',
             '`filez4eva stow`. With several cabinets and no -c, classify',
             'prompts for each document\'s cabinet.', '',
