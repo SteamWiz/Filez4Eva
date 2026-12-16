@@ -150,12 +150,23 @@ def read_text(path: Path):
         return None
 
 
-def unsupported(path: Path) -> Filez4EvaError:
+class UnsupportedFileType(Filez4EvaError):
+    """A file that is neither a type the model transcribes nor UTF-8 text:
+    a permanent failure for that file. review and stow file such a
+    document without transcribe or classify (see
+    StageCommand.transcribe_all)."""
+
+    def __init__(self, path: Path):
+        self.suffix = path.suffix or '(none)'
+        super().__init__(
+            f"Unsupported file type {self.suffix}: transcribe supports "
+            f"{', '.join(TRANSCRIBABLE)} and UTF-8 text")
+
+
+def unsupported(path: Path) -> UnsupportedFileType:
     """The error for a file that is neither a type the model transcribes
     nor UTF-8 text"""
-    return Filez4EvaError(
-        f"Unsupported file type {path.suffix or '(none)'}: transcribe "
-        f"supports {', '.join(TRANSCRIBABLE)} and UTF-8 text")
+    return UnsupportedFileType(path)
 
 
 def is_raw(results: dict) -> bool:

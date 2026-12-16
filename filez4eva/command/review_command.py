@@ -74,7 +74,9 @@ class ReviewCommand(StageCommand):
         With --manual, nothing is transcribed or classified: each field
         of the cabinet is prompted for straight away, blank or with its
         given value, as if update had been chosen, then the menu follows
-        (see Manual below).
+        (see Manual below). A document of a type transcribe can't handle
+        (e.g. .docx) is reviewed the same way without --manual: it is
+        neither transcribed nor classified, and has no transcript.
 
         With --again NAME, the saved review of that one document in the
         intake is re-opened (see Again below)."""
@@ -306,8 +308,9 @@ class ReviewCommand(StageCommand):
         with one, use it. Save it as results.given, keeping the given
         values of fields the cabinet has, drop the old results.classify (in
         one write) and classify the document right away. Return False,
-        changing nothing, on empty input. Under --manual, results.classify
-        is kept and nothing is classified."""
+        changing nothing, on empty input. Under --manual (or for a document
+        transcribe can't handle), results.classify is kept and nothing is
+        classified."""
         if len(self.cabinets) == 1:
             name = next(iter(self.cabinets))
         else:
@@ -324,7 +327,7 @@ class ReviewCommand(StageCommand):
             'cabinet': name}
         if given:
             data['results'][GIVEN]['data'] = given
-        if self.manual:
+        if self.manual_for(path):
             write_sidecar(path, data)
             return True
         data['results'].pop(CLASSIFY, None)
@@ -339,11 +342,12 @@ class ReviewCommand(StageCommand):
         operator's choice: confirm or update (record results.review, then
         the learned values, and return the document's path), redo
         (classify again, possibly for another cabinet, and show the new
-        proposal), skip, preview, delete or quit. Under --manual, the
-        fields are prompted for first, blank or with their given values,
-        and redo prompts again for the new cabinet's fields."""
+        proposal), skip, preview, delete or quit. Under --manual (or for a
+        document transcribe can't handle), the fields are prompted for
+        first, blank or with their given values, and redo prompts again for
+        the new cabinet's fields."""
         results = load_sidecar(path)['results']
-        if self.manual:
+        if self.manual_for(path):
             proposed = self.enter(path, results, self.blank(results))
         else:
             proposed = proposal(results)
@@ -367,7 +371,7 @@ class ReviewCommand(StageCommand):
             elif action == 'redo':
                 if self.redo(path, proposed):
                     results = load_sidecar(path)['results']
-                    if self.manual:
+                    if self.manual_for(path):
                         proposed = self.enter(path, results,
                                               self.blank(results))
                     else:

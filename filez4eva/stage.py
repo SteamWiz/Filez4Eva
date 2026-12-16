@@ -281,6 +281,12 @@ class StageCommand(Filez4EvaCommand):
     # blank (or given) prompts
     manual: bool = False
 
+    # The documents of this run that transcribe can't handle (an
+    # unsupported file type), found by review and stow's transcribe batch
+    # and filed as under --manual (see manual_for). Set by run() and shared
+    # with its earlier commands (stow's review).
+    untranscribable: frozenset = frozenset()
+
     # New files: a file or directory outside the intake. None for documents
     # already in the intake.
     path: str = None
@@ -363,7 +369,9 @@ class StageCommand(Filez4EvaCommand):
                 "of the cabinet is prompted for, blank or with its given "
                 "value, before the review menu; redo changes the cabinet "
                 "and prompts again. A classify result the document already "
-                "has is ignored and kept.")
+                "has is ignored and kept. A file of a type transcribe can't "
+                "handle (e.g. .docx) is filed this way without --manual, "
+                "after a note on stderr, and has no transcript.")
         stowed = ", and Stowed to PATH after stowing" \
             if cls.stage == 'stow' else ''
         work = 'transcribes' if cls.stage == BATCH_STAGE \
@@ -511,6 +519,12 @@ class StageCommand(Filez4EvaCommand):
                                           if not f.is_date))
         return values
 
+    def manual_for(self, path: Path) -> bool:
+        """True if the document is filed without transcribe or classify:
+        the run is --manual, or transcribe can't handle this document (see
+        transcribe_all)"""
+        return self.manual or path in self.untranscribable
+
     def check_given(self, path: Path, results: dict):
         """Raise Filez4EvaError if the run's given data conflicts with the
         document: a cabinet (--cabinet or stdin) that differs from the one
@@ -529,8 +543,10 @@ class StageCommand(Filez4EvaCommand):
         if saved in self.cabinets:
             values = self.given_for(self.cabinets[saved])
         before = given_values(results)
-        # Under --manual, results.classify is ignored (and kept)
-        records = ('review',) if self.manual else ('review', CLASSIFY)
+        # Under --manual (or for a document transcribe can't handle),
+        # results.classify is ignored (and kept)
+        records = ('review',) if self.manual_for(path) \
+            else ('review', CLASSIFY)
         done = next((stage for stage in records
                      if isinstance(results.get(stage), dict)), None)
         record = results[done].get('data') if done else None
@@ -776,9 +792,17 @@ class StageCommand(Filez4EvaCommand):
         """The transcribe batch: transcribe every document that still needs
         it, before any later stage starts. For transcribe itself, that is
         the whole run. Under --only, a later stage transcribes nothing.
-        Return the entries that didn't fail."""
+        For review and stow, a document of a type transcribe can't handle
+        (UnsupportedFileType) doesn't fail: it is noted once on stderr and
+        added to untranscribable, so the rest of the run files it as under
+        --manual (no classify, no transcript). Every other error fails the
+        document. Return the entries that didn't fail."""
+        # Imported here: the transcribe command imports this module
+        from filez4eva.command.transcribe_command import UnsupportedFileType
         if transcriber is None or (self.only and transcriber is not self):
             return work
+        # Files transcribe can't handle are filed by hand in review and stow
+        fallback = transcriber is not self and self.manual_ok
         kept = []
         for entry in work:
             current = entry[1]
@@ -797,6 +821,14 @@ class StageCommand(Filez4EvaCommand):
                     line = self.perform(transcriber, current)
                     if transcriber is self:
                         lines.append(line)
+            except UnsupportedFileType as error:
+                if not fallback:
+                    self.fail(entry, error)
+                    continue
+                self.app.ui.send(
+                    f"Can't transcribe {current.name} (unsupported file type "
+                    f"{error.suffix}); classification skipped", Emphasis.INFO)
+                self.untranscribable.add(current)
             except (Filez4EvaError, OSError) as error:
                 self.fail(entry, error)
                 continue
@@ -841,10 +873,15 @@ class StageCommand(Filez4EvaCommand):
                     continue
                 # A reviewed document (e.g. reviewed with --manual) needs
                 # no transcript to be stowed
+                # A document transcribe can't handle is filed as under
+                # --manual: no transcribe or classify
+                manual = self.manual_for(current)
                 missing = [command for command in earlier
                            if not reached(results, command.stage)
                            and (command.stage != BATCH_STAGE
-                                or results.get('review') is None)]
+                                or results.get('review') is None)
+                           and not (manual and command.stage in (
+                               BATCH_STAGE, CLASSIFY))]
                 stages = [command.stage for command in missing] + \
                     [self.stage]
                 if missing and self.only and not (
@@ -861,7 +898,7 @@ class StageCommand(Filez4EvaCommand):
                 # values as they are, and is never recorded without the menu
                 gives = not reopened and (
                     CLASSIFY in stages or ('review' in stages and (
-                        self.manual or self.given_complete(results))))
+                        manual or self.given_complete(results))))
                 if gives and self.give(current, results):
                     self.counts[GIVEN_DONE] += 1
                     missing = [command for command in missing
@@ -900,6 +937,11 @@ class StageCommand(Filez4EvaCommand):
                        if command.stage not in (BATCH_STAGE, CLASSIFY)]
             for command in earlier:
                 command.manual = True
+        # Documents transcribe can't handle, shared with the earlier
+        # commands (stow's review files them as under --manual)
+        self.untranscribable = set()
+        for command in earlier:
+            command.untranscribable = self.untranscribable
         # Check the earlier stages' configuration before any file is touched
         for command in earlier:
             command.handle_vals()
