@@ -1742,3 +1742,191 @@ class TestStowAfterReviewAgain(StowTestCase):
         self.assertEqual(command.status, 'Stowed 1 file')
         self.assertEqual(self.archived()['review']['data']['part'],
                          'receipt-2')
+
+
+class TestStowUnsupportedFileType(StowTestCase):
+    """#106: a file transcribe can't handle (e.g. .docx) skips transcribe
+    and classify, and is reviewed as with --manual, then stowed without a
+    transcript"""
+
+    DOCX = b'PK\x03\x04\x00\xff\x00'
+
+    NOTICE = (f"Can't transcribe {STAMP}.docx (unsupported file type "
+              ".docx); classification skipped")
+
+    @property
+    def stowed_docx(self) -> Path:
+        return self.stowed.with_suffix('.docx')
+
+    def make_docx(self, name='letter.docx'):
+        source = self.source / name
+        source.write_bytes(self.DOCX)
+        return source
+
+    def test_stowed_after_review(self):
+        # AC 1, 4, 6: one notice, blank prompts, confirm, stowed; no AI
+        source = self.make_docx()
+        out, command, gt, e, t = self.run_command(
+            source, keys='c', answers=ANSWERS, transcribe=AssertionError,
+            extract=AssertionError)
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertEqual(out, str(self.stowed_docx))
+        self.assertEqual(self.stowed_docx.read_bytes(), self.DOCX)
+        self.assertEqual(list(self.stowed_docx.parent.iterdir()),
+                         [self.stowed_docx])
+        self.assertFalse(source.exists())
+        self.assertEqual(plain(self.err).count(self.NOTICE), 1)
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
+        results = self.archived(f'{STAMP}.docx')
+        self.assertEqual(list(results),
+                         ['ingest', 'given', 'review', 'stow'])
+        self.assertEqual(results['review'], {
+            'at': AT, 'cabinet': 'default', 'data': DATA})
+        self.assertEqual(sorted(p.name for p in self.intake.iterdir()),
+                         ['archive'])
+        self.assertEqual(command.status,
+                         'Ingested 1 file | Reviewed 1 file | Stowed 1 file')
+
+    def test_cabinet_prompt_with_several_cabinets(self):
+        # Decisions: the cabinet is chosen as today
+        source = self.make_docx()
+        out, _, gt, _, _ = self.run_command(
+            source, keys='c', answers=['accounts'] + ANSWERS,
+            config=self.memories_cabinets(), extract=AssertionError)
+        self.assertEqual(self.prompts(gt)[0],
+                         ('Cabinet: ', ['accounts', 'memories']))
+        self.assertEqual(out, str(self.stowed_docx))
+        self.assertEqual(
+            self.archived(f'{STAMP}.docx')['review']['cabinet'], 'accounts')
+
+    def test_mixed_run(self):
+        # AC 3, 4: the pdf is transcribed and classified, the docx isn't,
+        # and neither stops the other
+        self.make('a.pdf')
+        self.make_docx('b.docx')
+
+        def extract(text, *args, **kwargs):
+            self.assertNotIn('b.docx', text)
+            self.assertNotIn(f'{SECOND}.docx', text)
+            return {'data': DATA, 'doctype': 'receipt', 'summary': 'x'}
+        calls = []
+        with recording(calls, TranscribeCommand), \
+                recording(calls, ClassifyCommand), \
+                recording(calls, ReviewCommand), \
+                recording(calls, StowCommand):
+            out, command, _, e, t = self.run_command(
+                self.source, keys='cc',
+                answers=['20261003', 'amazon', 'letter'], extract=extract)
+        pdf, docx = f'{STAMP}.pdf', f'{SECOND}.docx'
+        self.assertEqual(calls, [
+            ('transcribe', pdf), ('transcribe', docx),
+            ('classify', pdf), ('review', pdf), ('stow', pdf),
+            ('review', docx), ('stow', docx)])
+        t.assert_called_once()
+        e.assert_called_once()
+        letter = self.target / '2026' / 'amazon' / '20261003-letter.docx'
+        self.assertEqual(out.splitlines(), [str(self.stowed), str(letter)])
+        self.assertTrue(Path(f'{self.stowed}.md').is_file())
+        self.assertFalse(Path(f'{letter}.md').exists())
+        self.assertIn('classify', self.archived(pdf))
+        self.assertNotIn('classify', self.archived(docx))
+        self.assertEqual(command.status,
+                         'Ingested 2 files | Transcribed 1 file | '
+                         'Classified 1 file | Reviewed 2 files | '
+                         'Stowed 2 files')
+
+    def test_binary_without_extension(self):
+        # A non-UTF-8 file with no extension is unsupported too
+        source = self.source / 'blob'
+        source.write_bytes(b'\xff\xfe\x00binary')
+        out, _, _, _, _ = self.run_command(
+            source, keys='c', answers=ANSWERS, extract=AssertionError)
+        stowed = self.stowed.with_suffix('')
+        self.assertEqual(out, str(stowed))
+        self.assertIn(f"Can't transcribe {STAMP} (unsupported file type "
+                      "(none)); classification skipped", plain(self.err))
+
+    def test_given_values_prefill(self):
+        # AC 5
+        source = self.make_docx()
+        out, _, gt, _, _ = self.run_command(
+            source, keys='c', answers=ANSWERS, date='20261002',
+            field=['part=receipt'], extract=AssertionError)
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', [], '20261002'), ('Account: ', ['amazon']),
+            ('Part: ', [], 'receipt')])
+        self.assertEqual(out, str(self.stowed_docx))
+
+    def test_complete_given_data_skips_review(self):
+        # Decisions: complete given data skips review, as today
+        source = self.make_docx()
+        out, command, gt, _, _ = self.run_command(
+            source, date='20261002', field=['account=amazon', 'part=receipt'],
+            extract=AssertionError)
+        gt.assert_not_called()
+        self.assertEqual(out, str(self.stowed_docx))
+        self.assertEqual(command.status,
+                         'Ingested 1 file | Given 1 file | Stowed 1 file')
+
+    def test_redo_prompts_for_new_cabinet_without_ai(self):
+        # AC 5
+        source = self.make_docx()
+        out, _, gt, _, _ = self.run_command(
+            source, keys='rc', config=self.memories_cabinets(),
+            cabinet='accounts', extract=AssertionError,
+            answers=ANSWERS + ['memories'] + list(MEMORY.values()))
+        self.assertEqual(self.prompts(gt)[3:], [
+            ('Cabinet: ', ['accounts', 'memories'], 'accounts'),
+            ('Date: ', []), ('Event: ', ['grandma-bday']), ('Part: ', [])])
+        stowed = self.memories / '2026' / 'grandma-bday' / '20261002-cake.docx'
+        self.assertEqual(out, str(stowed))
+        results = self.archived(f'{STAMP}.docx')
+        self.assertEqual(results['review']['cabinet'], 'memories')
+        self.assertNotIn('classify', results)
+
+    def test_review_then_stow_without_prompting(self):
+        # AC 2
+        source = self.make_docx()
+        self.command_class = ReviewCommand
+        try:
+            out, command, _, e, _ = self.run_command(
+                source, keys='c', answers=ANSWERS, extract=AssertionError)
+        finally:
+            self.command_class = StowCommand
+        document = self.intake / f'{STAMP}.docx'
+        self.assertEqual(out, str(document))
+        self.assertEqual(command.status, 'Ingested 1 file | Reviewed 1 file')
+        self.assertFalse(self.stowed_docx.exists())
+        self.assertEqual(plain(self.err).count(self.NOTICE), 1)
+        results = self.results(document)
+        self.assertEqual(list(results), ['ingest', 'given', 'review'])
+        out, command, gt, e, t = self.run_command(
+            transcribe=AssertionError, extract=AssertionError)
+        gt.assert_not_called()
+        self.assertNotIn(self.NOTICE, plain(self.err))
+        self.assertEqual(out, str(self.stowed_docx))
+        self.assertEqual(command.status, 'Stowed 1 file')
+
+    def test_other_transcription_errors_fail_as_before(self):
+        # AC 7: an API error is not a reason to file by hand
+        source = self.make('a.pdf')
+        with self.assertRaisesRegex(Filez4EvaError,
+                                    '1 of 1 file failed to stow'):
+            self.run_command(source, transcribe=APIError('nope'),
+                             extract=AssertionError)
+        self.assertIn('Transcription failed: nope', self.err)
+        self.assertNotIn("Can't transcribe", self.err)
+        self.assertEqual(list(self.results(self.intake / f'{STAMP}.pdf')),
+                         ['ingest'])
+
+    def test_only_skips_it_as_before(self):
+        # --only transcribes nothing, so the document still lacks it
+        document = self.intake / f'{STAMP}.docx'
+        document.write_bytes(self.DOCX)
+        write_sidecar(document, {'results': {'ingest': {'at': AT}}})
+        _, command, gt, _, _ = self.run_command(only=True)
+        gt.assert_not_called()
+        self.assertEqual(command.status,
+                         'Skipped 1 file (not transcribed)')

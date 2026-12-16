@@ -81,7 +81,10 @@ class StowCommand(StageCommand):
         are typed in at prompts and confirmed at the review menu, then the
         document is stowed, e.g. `filez4eva stow --manual -c accounts
         ~/Desktop/bill.pdf` (see Manual below). A reviewed document needs
-        no transcript to be stowed."""
+        no transcript to be stowed. A document of a type transcribe can't
+        handle (e.g. .docx) is filed the same way without --manual: it is
+        neither transcribed nor classified, its fields are typed in at
+        review, and it is stowed without a transcript."""
     stage = 'stow'
     done = 'Stowed'
     doing = 'Stowing'

@@ -1553,3 +1553,98 @@ class TestReviewAgain(ReviewTestCase):
             with self.subTest(name=name):
                 out, _, _ = start(name, '--help')
                 self.assertNotIn('--again', out)
+
+
+class TestReviewUnsupportedFileType(ReviewTestCase):
+    """#106: review of a file transcribe can't handle skips transcribe and
+    classify and prompts as with --manual"""
+
+    DOCX = b'PK\x03\x04\x00\xff\x00'
+
+    def docx_document(self):
+        document = self.intake / f'{STAMP}.docx'
+        document.write_bytes(self.DOCX)
+        write_sidecar(document, {'results': {'ingest': {
+            'at': AT, 'original-name': 'letter.docx', 'source': {}}}})
+        return document
+
+    def test_reviewed_without_ai(self):
+        # AC 2, 4, 6
+        document = self.docx_document()
+        out, command, gt, e, t = self.run_command(
+            keys='c', answers=ANSWERS, transcribe=AssertionError,
+            extract=AssertionError)
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertEqual(out, str(document))
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
+        results = self.results(document)
+        self.assertEqual(list(results), ['ingest', 'given', 'review'])
+        self.assertEqual(results['review'], {
+            'at': AT, 'cabinet': 'default', 'data': DATA})
+        self.assertEqual(self.intake_names(),
+                         [f'{STAMP}.docx', f'{STAMP}.docx.yml'])
+        self.assertEqual(command.status, 'Reviewed 1 file')
+        self.assertEqual(self.err.count("Can't transcribe"), 1)
+        self.assertIn(f"Can't transcribe {STAMP}.docx (unsupported file "
+                      "type .docx); classification skipped", self.err)
+
+    def test_update(self):
+        # AC 5: the normal menu follows the prompts
+        document = self.docx_document()
+        _, command, gt, _, _ = self.run_command(
+            keys='u', answers=ANSWERS + ['20261003', 'amazon', 'receipt'],
+            extract=AssertionError)
+        self.assertEqual(self.prompts(gt)[3:], [
+            ('Date: ', [], '20261002'), ('Account: ', ['amazon'], 'amazon'),
+            ('Part: ', [], 'receipt')])
+        self.assertEqual(self.results(document)['review']['data']['date'],
+                         '20261003')
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_skip(self):
+        document = self.docx_document()
+        _, command, _, _, _ = self.run_command(
+            keys='x', answers=ANSWERS, extract=AssertionError)
+        self.assertNotIn('review', self.results(document))
+        self.assertEqual(command.status, 'Skipped 1 file')
+
+    def test_redo_with_one_cabinet_prompts_again(self):
+        # AC 5: no AI on redo
+        document = self.docx_document()
+        _, _, gt, _, _ = self.run_command(
+            keys='rc', answers=['20261003', 'amazon', 'letter'] + ANSWERS,
+            extract=AssertionError)
+        self.assertEqual(len(self.prompts(gt)), 6)
+        self.assertEqual(self.results(document)['review']['data'], DATA)
+        self.assertNotIn('classify', self.results(document))
+
+    def test_reopened_with_again(self):
+        document = self.docx_document()
+        self.run_command(keys='c', answers=ANSWERS, extract=AssertionError)
+        _, command, gt, _, _ = self.run_command(
+            keys='c', answers=['20261003', 'amazon', 'receipt'],
+            again=document.name, extract=AssertionError)
+        self.assertEqual(self.results(document)['review']['data']['date'],
+                         '20261003')
+        self.assertEqual(command.status, 'Reviewed 1 file')
+
+    def test_classify_still_fails(self):
+        # Out of scope: standalone classify reports it as before
+        from filez4eva.command.classify_command import ClassifyCommand
+        self.docx_document()
+        self.command_class = ClassifyCommand
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_command(extract=AssertionError)
+        self.assertIn('Unsupported file type .docx', self.err)
+        self.assertNotIn("Can't transcribe", self.err)
+
+    def test_other_transcription_errors_fail_as_before(self):
+        # AC 7
+        self.make_document(classify=None, transcript=None)
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_command(transcribe=APIError('nope'),
+                             extract=AssertionError)
+        self.assertIn('Transcription failed: nope', self.err)
+        self.assertNotIn("Can't transcribe", self.err)

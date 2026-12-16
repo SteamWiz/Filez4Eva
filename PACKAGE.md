@@ -86,7 +86,10 @@ How the stages fit together:
   [Given data](#given-data).
 - **`--manual`** on `review` or `stow` files documents without the AI: no
   transcription or classification, just prompts for the cabinet's fields.
-  See [Filing without the AI](#filing-without-the-ai).
+  See [Filing without the AI](#filing-without-the-ai). A file transcribe
+  can't handle (e.g. `.docx`) is filed that way by `review` and `stow`
+  even without the flag. See
+  [Files transcribe can't handle](#files-transcribe-cant-handle).
 - **`review --again NAME`** re-opens the saved review of one document in the
   intake, e.g. one that failed to stow because its destination exists. See
   [Reviewing a document again](#reviewing-a-document-again).
@@ -392,7 +395,9 @@ Other rules:
   isn't transcribed. Anything else (e.g. `.docx`, `.heic`, or a binary file
   with no extension) fails before the model is called, with
   `Unsupported file type .docx: transcribe supports .pdf, .png, .jpg, .jpeg,
-  .gif, .webp and UTF-8 text`.
+  .gif, .webp and UTF-8 text`. `review` and `stow` don't fail such a file:
+  they skip its transcription and classification and file it by hand (see
+  [Files transcribe can't handle](#files-transcribe-cant-handle)).
 - If a file fails (e.g. an unsupported file type, an API error, or a sidecar
   that can't be read), the error is reported on stderr, with the file's new
   name if it was ingested, and the run carries on with the next file. Its
@@ -933,6 +938,32 @@ that can't be transcribed).
   still transcribe it before it is stowed.
 
 `transcribe` and `classify` don't take `--manual`.
+
+#### Files transcribe can't handle
+
+`review` and `stow` (without `--manual`) file a document of a type that
+transcribe can't handle (e.g. `.docx`, `.heic`, or a binary file with no
+extension; see [Transcribing Files](#transcribing-files)) the same way as
+`--manual`, instead of failing it. In the transcribe batch, it gets one line
+on stderr:
+
+```
+Can't transcribe 20261025-140307-042.docx (unsupported file type .docx); classification skipped
+```
+
+and then, in its turn, no classification (no model call at all) but the
+cabinet choice, the field prompts (blank, or with given values) and the
+review menu, as described above. On confirm, `stow` stows it without a
+transcript; `review` saves `results.review` (no `results.classify`, no
+transcript) and a later `stow` stows it without prompts. The other
+documents in the run are transcribed and classified as usual.
+
+Only an unsupported file type falls back this way, since it can't change on
+a later run. Any other transcription error (an API or network error, a
+missing API key) fails the document as before, so a later run tries it
+again. `transcribe` and `classify` on their own still fail such a document
+as an unsupported file type, and `--only` (which transcribes nothing)
+skips it as not transcribed.
 
 ### Given data
 
