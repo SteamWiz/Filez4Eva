@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v6.2.0 (2026-12-16)
+
+### Bug Fixes
+
+- **review,stow**: File a document transcribe can't handle without the AI instead of failing it
+  (#106) ([#107](https://github.com/SteamWiz/Filez4Eva/pull/107),
+  [`e57b775`](https://github.com/SteamWiz/Filez4Eva/commit/e57b7758f68661bd1945a7ba4cf4af41b99aa8d5))
+
+### Features
+
+- **review**: Add --again NAME to re-open a saved review (#102)
+  ([#103](https://github.com/SteamWiz/Filez4Eva/pull/103),
+  [`6d212cb`](https://github.com/SteamWiz/Filez4Eva/commit/6d212cb3700e4de731c62f26b05b202b2a5f8afb))
+
+- **unstow**: Add unstow PATH to put a stowed document back in the intake (#104)
+  ([#105](https://github.com/SteamWiz/Filez4Eva/pull/105),
+  [`08b04c5`](https://github.com/SteamWiz/Filez4Eva/commit/08b04c5688f3aa59055f0b22c5b039f22814f863))
+
+
 ## v6.1.0 (2026-12-05)
 
 ### Bug Fixes
