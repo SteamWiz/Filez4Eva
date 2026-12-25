@@ -1136,10 +1136,13 @@ class TestStowValues(WizLibTestCase):
         store = {'account': {
             'once': {'count': 1}, 'bank': {'count': 3},
             'amazon': {'count': 3}, 'telus': {'count': 2},
+            'also-once': {'count': 1}, 'zero': {'count': 0},
+            'minus': {'count': -1}, 'none': {},
             'Not Normal': {'count': 9}, 'junk': 'x',
             'flag': {'count': True}, 5: {'count': 9}}}
+        # #110: a value is offered after one use
         self.assertEqual(suggestions(store, 'account'),
-                         ['amazon', 'bank', 'telus'])
+                         ['amazon', 'bank', 'telus', 'also-once', 'once'])
         self.assertEqual(suggestions(store, 'title'), [])
         self.assertEqual(suggestions({'account': ['x']}, 'account'), [])
 
@@ -1162,7 +1165,8 @@ class TestStowValues(WizLibTestCase):
             'title': {'receipt': {'count': 5}}})
         c = Stower(self.app())
         cabinet = c.resolve_cabinet()
-        self.assertEqual(c.choices(cabinet.field('account')), ['amazon'])
+        self.assertEqual(c.choices(cabinet.field('account')),
+                         ['amazon', 'bank'])
         # title isn't learned by default
         self.assertEqual(c.choices(cabinet.field('title')), [])
         self.assertEqual(c.choices(cabinet.field('date')), [])

@@ -1178,11 +1178,10 @@ class TestClassifySchema(ClassifyTestCase):
                       "today's date.", text)
         self.assertNotIn('Do not guess', text)
         self.assertIn('- part: Use lowercase', text)
-        # Common learned values, most-used first
+        # Learned values, most-used first; #110: one use is enough
         self.assertIn('reuse one when it fits', text)
-        self.assertIn('): amazon, bank\n', text)
-        self.assertIn('): refund, receipt\n', text)
-        self.assertNotIn('once', text)
+        self.assertIn('): amazon, bank, once\n', text)
+        self.assertIn('): refund, receipt, statement\n', text)
         self.assertIn('- receipt: Proof of purchase or payment', text)
         self.assertIn('- memo\n', text)
         self.assertIn('- other: ', text)

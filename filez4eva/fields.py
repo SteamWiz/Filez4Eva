@@ -54,9 +54,8 @@ FIELD_KEYS = ('guidance', 'values')
 VALUES_DIR = '.filez4eva'
 VALUES_FILE = 'values.yaml'
 
-# A learned value is only offered once it has been used this often, and
-# at most this many values are offered per field
-MIN_COUNT = 2
+# A learned value is offered after its first use, at most this many values
+# per field
 MAX_SUGGESTIONS = 100
 
 PATTERN_RULE = ('Pattern placeholders are field names like {title} '
@@ -324,7 +323,7 @@ def count_of(entry) -> int:
 
 def suggestions(store: dict, name: str) -> list:
     """Return the learned values of a field that have been used at least
-    MIN_COUNT times, most-used first (then alphabetically), at most
+    once, most-used first (then alphabetically), at most
     MAX_SUGGESTIONS. Values that aren't hyphen-separated-lower are
     skipped."""
     entries = store.get(name)
@@ -332,7 +331,7 @@ def suggestions(store: dict, name: str) -> list:
         return []
     counted = [(value, count_of(entry)) for value, entry in entries.items()
                if isinstance(value, str) and VALUE_PATTERN.fullmatch(value)]
-    counted = [(v, c) for v, c in counted if c >= MIN_COUNT]
+    counted = [(v, c) for v, c in counted if c >= 1]
     counted.sort(key=lambda item: (-item[1], item[0]))
     return [value for value, _ in counted[:MAX_SUGGESTIONS]]
 
