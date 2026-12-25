@@ -640,7 +640,7 @@ When a record is saved as `results.review` (confirm, update, or complete
 given data), the values of the cabinet's fields with
 [learned values](#learned-values) are recorded straight away, so tab
 completion and classification of the next documents in the same run can
-use them once they've been used twice. If they can't be recorded, a
+use them straight away. If they can't be recorded, a
 warning is shown and the review is kept.
 
 The status on stderr counts the files, e.g.
@@ -1513,12 +1513,11 @@ account:
 - [`unstow`](#undoing-a-stow) takes a stowed document's values back out
   (one use each; a value left with none is removed, and `last_used` is left
   as it is), so re-filing it with corrected values counts those instead.
-- Tab completion, and the AI model, are offered values used at least twice,
-  most-used first, at most 100 per field. A value used once is remembered,
-  but only offered once it is used again.
-- The file is read afresh for every document, so a value that reaches two
-  uses during a run (e.g. typed at update for two documents) is offered for
-  the next document in the same run, to the model and at the prompts.
+- Tab completion, and the AI model, are offered a value from its first
+  use, most-used first (then alphabetically), at most 100 per field.
+- The file is read afresh for every document, so a value accepted at review
+  during a run (e.g. typed at update) is offered for the next document in
+  the same run, to the model and at the prompts.
 - You can seed or prune the list by editing the file. Values that aren't
   hyphen-separated-lower are never offered.
 - The file is written to a temporary file and renamed, so a synced target

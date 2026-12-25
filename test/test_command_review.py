@@ -1013,38 +1013,35 @@ class TestReviewGivenData(ReviewTestCase):
 class TestReviewLearnedValues(ReviewTestCase):
     """#75: the values of the learned fields are recorded when the record
     is accepted at review, so later documents in the same run can use
-    them once they've been used twice"""
+    them straight away (#110: from the first use)"""
 
     def store(self, target=None):
         return yaml.safe_load(values_path(target or self.target).read_text())
 
-    def test_value_offered_for_the_next_document_once_used_twice(self):
-        for name in ['a.pdf', 'b.pdf', 'c.pdf']:
+    def test_value_offered_for_the_next_document_after_one_use(self):
+        for name in ['a.pdf', 'b.pdf']:
             self.make(name)
         answers = ['20261002', 'Telus', 'statement']
         _, command, gt, e, _ = self.run_command(
-            self.source, keys='uuu', answers=answers * 3)
+            self.source, keys='uu', answers=answers * 2)
         # Classified one at a time, each after the one before was reviewed
-        self.assertEqual(e.call_count, 3)
+        self.assertEqual(e.call_count, 2)
         instructions = [c.kwargs['instructions'] for c in e.call_args_list]
         self.assertNotIn('telus', instructions[0])
-        self.assertNotIn('telus', instructions[1])
-        self.assertIn('telus', instructions[2])
+        self.assertIn('telus', instructions[1])
         accounts = [p for p in self.prompts(gt) if p[0] == 'Account: ']
         self.assertEqual(accounts, [
             ('Account: ', ['amazon'], 'amazon'),
-            ('Account: ', ['amazon'], 'amazon'),
             ('Account: ', ['amazon', 'telus'], 'amazon')])
         self.assertEqual(self.store()['account']['telus'],
-                         {'count': 3, 'last_used': date.today().isoformat()})
-        self.assertEqual(command.status, 'Ingested 3 files | Transcribed 3 '
-                         'files | Classified 3 files | Reviewed 3 files')
+                         {'count': 2, 'last_used': date.today().isoformat()})
+        self.assertEqual(command.status, 'Ingested 2 files | Transcribed 2 '
+                         'files | Classified 2 files | Reviewed 2 files')
 
     def test_confirm_records(self):
         self.make_document()
         self.run_command(keys='c')
         self.assertEqual(self.store()['account']['amazon']['count'], 4)
-        # part isn't counted twice or more yet, but is remembered
         self.assertEqual(self.store()['part']['receipt']['count'], 1)
 
     def test_only_the_learned_fields_of_the_cabinet(self):
