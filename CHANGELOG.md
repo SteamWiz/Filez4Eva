@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v6.3.0 (2026-12-26)
+
+### Features
+
+- **review**: Offer a learned value after its first use (#110)
+  ([#112](https://github.com/SteamWiz/Filez4Eva/pull/112),
+  [`8d476c8`](https://github.com/SteamWiz/Filez4Eva/commit/8d476c8c318e3a4ad7d9bba5d8c773536b94878f))
+
+
 ## v6.2.0 (2026-12-16)
 
 ### Bug Fixes
