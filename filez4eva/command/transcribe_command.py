@@ -44,7 +44,7 @@ LABELS_KEY = 'key-labels'
 
 # The instructions sent with every file the model transcribes, in place of
 # Kwark's default prompt: the same full transcription, but with all
-# structured data as YAML (see PACKAGE.md, Transcribing Files). Best-effort:
+# structured data as YAML (see docs/transcribe.md). Best-effort:
 # the model's output is not checked or rewritten.
 TRANSCRIBE_PROMPT = f"""\
 Transcribe the contents of the file to Markdown, verbatim and in full. \
