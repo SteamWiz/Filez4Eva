@@ -1,0 +1,27 @@
+name: Docs
+
+on:
+  push:
+    branches:
+      - main
+
+# Deploys must not overlap; let an in-flight deploy finish.
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: steamwiz/actions/.github/workflows/mdbook-build.yml@v1
+    with:
+      output-dir: book
+
+  deploy:
+    needs: build
+    uses: steamwiz/actions/.github/workflows/cloudflare-deploy.yml@v1
+    with:
+      cloudflare-project-name: steamwiz-filez4eva
+      directory: .
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
