@@ -22,6 +22,12 @@ account:
 - [`unstow`](recovery.md#undoing-a-stow) takes a stowed document's values back out
   (one use each; a value left with none is removed, and `last_used` is left
   as it is), so re-filing it with corrected values counts those instead.
+- [Re-filing a stowed document](recovery.md#re-filing-a-document-stowed-with-the-wrong-values)
+  (e.g. `review ID` on a stowed document) leaves the values alone until it
+  is stowed again: then its old record's values are taken out (as by
+  `unstow`) and its new record's are recorded, so they count the new record
+  only (nothing changes if they are the same). If it isn't stowed again,
+  the values are as they were.
 - Tab completion, and the AI model, are offered a value from its first
   use, most-used first (then alphabetically), at most 100 per field.
 - The file is read afresh for every document, so a value accepted at review

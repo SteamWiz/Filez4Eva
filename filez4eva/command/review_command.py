@@ -16,7 +16,7 @@ from filez4eva.fields import Field, normalize_value
 from filez4eva.stage import (
     CLASSIFY, GIVEN, NotDone, StageCommand, StopRun,
     given_values, load_sidecar, record_result, saved_cabinet, stage_line)
-from filez4eva.stow import Stower, remember_values, valid_date
+from filez4eva.stow import Stower, valid_date
 
 
 def proposal(results: dict) -> dict:
@@ -302,6 +302,12 @@ class ReviewCommand(StageCommand):
                 self.preview(path)
                 continue
             elif action == 'delete':
+                if path in (self.restowing or {}):
+                    # Quit or skip puts it back where it was stowed
+                    self.app.ui.send(
+                        "A stowed document can't be deleted here: skip or "
+                        "quit leaves it stowed", Emphasis.PRINCIPAL)
+                    continue
                 if self.app.ui.get_option(self.DELETE_CHOOSER) == 'Yes':
                     self.delete(path)
                     self.app.ui.send('Deleted', Emphasis.INFO)
@@ -338,7 +344,7 @@ class ReviewCommand(StageCommand):
             record_result(path, self.stage, review)
             # Counted once, now: after the review is saved, so a failure to
             # record the values can't lose it
-            remember_values(self.app, self.cabinet_of(review), review['data'])
+            self.remember(path, self.cabinet_of(review), review['data'])
             self.app.ui.send('Reviewed', Emphasis.INFO)
             return str(path)
 

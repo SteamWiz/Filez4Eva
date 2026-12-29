@@ -112,9 +112,152 @@ class Plan:
     data: dict
 
 
+def check_stowed(document: Stowed, intake: Path, cabinets: dict) -> Plan:
+    """Check that nothing stands in the way of taking a stowed document
+    back out to the intake (its review is usable, its files are where they
+    were stowed, and its name, X.yml and X.md are free in the intake), and
+    return what that does. Raises Filez4EvaError if something stands in
+    the way. Shared by unstow and the stage commands' redo of a stowed
+    document (see filez4eva.restow)."""
+    results = document.data['results']
+    confirmed(results, cabinets)
+    if document.problem is not None:
+        raise Filez4EvaError(
+            f"Can't tell where its transcript was stowed: "
+            f"{document.problem}")
+    where = f"where its sidecar {document.sidecar} says it was stowed"
+    for stowed in (document.location, document.transcript):
+        if stowed is not None and (stowed.is_symlink()
+                                   or not stowed.is_file()):
+            raise Filez4EvaError(f"{stowed} is not {where}")
+    path = intake / document.name
+    transcript = transcript_path(path)
+    for taken in (path, sidecar_path(path), transcript):
+        if taken.exists() or taken.is_symlink():
+            raise Filez4EvaError(
+                f"{taken} already exists in the intake")
+    data = dict(document.data, results={
+        stage: result for stage, result in results.items()
+        if stage != 'stow'})
+    return Plan(document, path, transcript, data)
+
+
+class StowedDocuments:
+    """The stowed documents of an intake (each a sidecar in
+    <intake>/archive/ with results.stow.location), read once (on first
+    use) for every lookup of a run, and the lookups by ID and by where a
+    document was stowed. verb (e.g. 'unstowed') says what the run does
+    with them, for its errors."""
+
+    def __init__(self, app, intake: Path, cabinets: dict,
+                 verb: str = 'unstowed'):
+        self.app = app
+        self.archive = intake / ARCHIVE
+        self.cabinets = cabinets
+        self.verb = verb
+        self._all = None
+
+    def stowed_transcript(self, results: dict, location: Path):
+        """Where stow put the document's transcript, or None if none moved
+        with it (a text document, or one never transcribed). Raises
+        Filez4EvaError if it can't be worked out (e.g. the cabinet in
+        results.review is no longer configured)."""
+        review = confirmed(results, self.cabinets)
+        if is_raw(results) or results.get('transcribe') is None:
+            return None
+        cabinet = self.cabinets[review['cabinet']]
+        base = os.path.normpath(cabinet.targetdir)
+        dest = os.path.normpath(location)
+        if os.path.commonpath([base, dest]) != base or dest == base:
+            raise Filez4EvaError(
+                f"{location} is not in the target {cabinet.targetdir} of "
+                f"cabinet {cabinet.name}")
+        stower = Stower(self.app, use_stdin=False, cabinet=cabinet.name,
+                        cabinets=self.cabinets)
+        return stower.target_transcript(os.path.relpath(dest, base),
+                                        location)
+
+    @property
+    def all(self) -> list:
+        """The stowed documents with a readable sidecar in the archive, in
+        name order"""
+        if self._all is None:
+            self._all = self.read()
+        return self._all
+
+    def read(self) -> list:
+        """Read every archived sidecar that records a stow location"""
+        found = []
+        if not self.archive.is_dir():
+            return found
+        for sidecar in sorted(self.archive.glob('*' + SIDECAR_SUFFIX)):
+            if sidecar.name == SIDECAR_SUFFIX or sidecar.is_symlink() \
+                    or not sidecar.is_file():
+                continue
+            try:
+                text = sidecar.read_text(encoding='utf-8')
+                data = yaml.safe_load(text)
+            except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                continue
+            results = data.get('results') if isinstance(data, dict) \
+                else None
+            stow = results.get('stow') if isinstance(results, dict) \
+                else None
+            location = stow.get('location') if isinstance(stow, dict) \
+                else None
+            if not isinstance(location, str) or not location:
+                continue
+            document = Stowed(sidecar, data, Path(location), text=text)
+            try:
+                document.transcript = self.stowed_transcript(
+                    results, document.location)
+            except Filez4EvaError as error:
+                document.problem = error
+            found.append(document)
+        return found
+
+    def named(self, document) -> Stowed:
+        """The stowed document that a Document found by ID (see
+        Documents.find) is. Raises Filez4EvaError if its archived sidecar
+        can't be read or records no stow."""
+        found = next((stowed for stowed in self.all
+                      if stowed.sidecar.name == document.sidecar.name), None)
+        if found is None:
+            raise Filez4EvaError(
+                f"{document.id} can't be {self.verb}: its sidecar "
+                f"{document.sidecar} can't be read or records no stow "
+                "location (results.stow.location)")
+        return found
+
+    def matching(self, given: Path) -> list:
+        """The stowed documents recorded as stowed at given (where the
+        original or its transcript was stowed)"""
+        return [document for document in self.all
+                if document.matches(given)]
+
+    def find(self, path: str) -> Stowed:
+        """The stowed document that a --stowed PATH (where a document or
+        its transcript was stowed; ~ expanded, made absolute against the
+        working directory) names. Raises Filez4EvaError if none does, or
+        more than one."""
+        given = Path(path).expanduser().absolute()
+        matches = self.matching(given)
+        if not matches:
+            raise Filez4EvaError(
+                f"No sidecar in {self.archive} records {given} as stowed "
+                "(a document stowed before sidecars were archived can't be "
+                f"{self.verb})")
+        if len(matches) > 1:
+            raise Filez4EvaError(
+                f"{given} is recorded as stowed by more than one sidecar: "
+                + ', '.join(str(d.sidecar) for d in matches))
+        return matches[0]
+
+
 class UnstowCommand(Filez4EvaCommand):
     """Put stowed documents back in the intake, reviewed, so they can be
-    reviewed again and stowed again (review ID)"""
+    reviewed again and stowed again (review ID). A stage command redoes a
+    stowed document in one run instead (see filez4eva.restow)."""
 
     name = 'unstow'
     summary = 'put stowed documents back in the intake, to file them again'
@@ -137,9 +280,12 @@ class UnstowCommand(Filez4EvaCommand):
         are taken back out of the cabinet's learned values. Prints each
         document's name in the intake. Folders left empty are left alone.
 
-        To re-file a document stowed with the wrong values:
-        `filez4eva unstow ID`, then `filez4eva review ID`, which re-opens
-        its review (update the values) and stows it again.
+        To re-file a document stowed with the wrong values, there is no
+        need to unstow it: `filez4eva review ID` (or `filez4eva review
+        --stowed PATH`) takes it out, re-opens its review and stows it
+        again in one run, and leaves it where it was if you quit. Unstow is
+        the plain undo: the document stays in the intake, and `filez4eva
+        review ID` files it again later.
 
         All or nothing, for the whole run: if any named document can't be
         found or isn't stowed, if no archived sidecar, or more than one,
@@ -177,85 +323,13 @@ class UnstowCommand(Filez4EvaCommand):
         intake_path(self.app.config)
         self.cabinets = load_cabinets(self.app.config)
 
-    def stowed_transcript(self, results: dict, location: Path):
-        """Where stow put the document's transcript, or None if none moved
-        with it (a text document, or one never transcribed). Raises
-        Filez4EvaError if it can't be worked out (e.g. the cabinet in
-        results.review is no longer configured)."""
-        review = confirmed(results, self.cabinets)
-        if is_raw(results) or results.get('transcribe') is None:
-            return None
-        cabinet = self.cabinets[review['cabinet']]
-        base = os.path.normpath(cabinet.targetdir)
-        dest = os.path.normpath(location)
-        if os.path.commonpath([base, dest]) != base or dest == base:
-            raise Filez4EvaError(
-                f"{location} is not in the target {cabinet.targetdir} of "
-                f"cabinet {cabinet.name}")
-        stower = Stower(self.app, use_stdin=False, cabinet=cabinet.name,
-                        cabinets=self.cabinets)
-        return stower.target_transcript(os.path.relpath(dest, base),
-                                        location)
-
-    def stowed_documents(self, archive: Path) -> list:
-        """The stowed documents with a readable sidecar in the archive, in
-        name order"""
-        found = []
-        if not archive.is_dir():
-            return found
-        for sidecar in sorted(archive.glob('*' + SIDECAR_SUFFIX)):
-            if sidecar.name == SIDECAR_SUFFIX or sidecar.is_symlink() \
-                    or not sidecar.is_file():
-                continue
-            try:
-                text = sidecar.read_text(encoding='utf-8')
-                data = yaml.safe_load(text)
-            except (OSError, UnicodeDecodeError, yaml.YAMLError):
-                continue
-            results = data.get('results') if isinstance(data, dict) \
-                else None
-            stow = results.get('stow') if isinstance(results, dict) \
-                else None
-            location = stow.get('location') if isinstance(stow, dict) \
-                else None
-            if not isinstance(location, str) or not location:
-                continue
-            document = Stowed(sidecar, data, Path(location), text=text)
-            try:
-                document.transcript = self.stowed_transcript(
-                    results, document.location)
-            except Filez4EvaError as error:
-                document.problem = error
-            found.append(document)
-        return found
-
-    @staticmethod
-    def find(given: Path, stowed: list, archive: Path) -> Stowed:
-        """The stowed document that given (where a document or its
-        transcript was stowed) names. Raises Filez4EvaError if none does,
-        or more than one."""
-        matches = [document for document in stowed
-                   if document.matches(given)]
-        if not matches:
-            raise Filez4EvaError(
-                f"No sidecar in {archive} records {given} as stowed "
-                "(a document stowed before sidecars were archived can't be "
-                "unstowed)")
-        if len(matches) > 1:
-            raise Filez4EvaError(
-                f"{given} is recorded as stowed by more than one sidecar: "
-                + ', '.join(str(d.sidecar) for d in matches))
-        return matches[0]
-
     def select(self, intake: Path) -> list:
         """The stowed documents named, by ID and then with --stowed, in
         the order given, each once. Every one is looked up before any is
         used. Raises Filez4EvaError, naming the argument, if one can't be
         found, isn't stowed, or has an archived sidecar that records no
         stow."""
-        archive = intake / ARCHIVE
-        stowed = self.stowed_documents(archive)
-        by_sidecar = {document.sidecar.name: document for document in stowed}
+        stowed = StowedDocuments(self.app, intake, self.cabinets)
         chosen = []
         try:
             named = Documents(intake).find_all(self.documents or [])
@@ -274,17 +348,11 @@ class UnstowCommand(Filez4EvaCommand):
                 raise Filez4EvaError(
                     f"{document.id} is not stowed: it is in the intake as "
                     f"{document.path(intake)}")
-            found = by_sidecar.get(document.sidecar.name)
-            if found is None:
-                raise Filez4EvaError(
-                    f"{document.id} can't be unstowed: its sidecar "
-                    f"{document.sidecar} can't be read or records no stow "
-                    "location (results.stow.location)")
+            found = stowed.named(document)
             if found not in chosen:
                 chosen.append(found)
         for path in self.stowed or []:
-            found = self.find(Path(path).expanduser().absolute(), stowed,
-                              archive)
+            found = stowed.find(path)
             if found not in chosen:
                 chosen.append(found)
         return chosen
@@ -314,32 +382,14 @@ class UnstowCommand(Filez4EvaCommand):
         document, take its learned values out of its cabinet's store (in
         memory), and return what unstowing it does. Raises Filez4EvaError
         if something stands in the way."""
-        results = document.data['results']
-        review = confirmed(results, self.cabinets)
-        if document.problem is not None:
-            raise Filez4EvaError(
-                f"Can't tell where its transcript was stowed: "
-                f"{document.problem}")
-        where = f"where its sidecar {document.sidecar} says it was stowed"
-        for stowed in (document.location, document.transcript):
-            if stowed is not None and (stowed.is_symlink()
-                                       or not stowed.is_file()):
-                raise Filez4EvaError(f"{stowed} is not {where}")
-        path = intake / document.name
-        transcript = transcript_path(path)
-        for taken in (path, sidecar_path(path), transcript):
-            if taken.exists() or taken.is_symlink():
-                raise Filez4EvaError(
-                    f"{taken} already exists in the intake")
+        plan = check_stowed(document, intake, self.cabinets)
+        review = confirmed(document.data['results'], self.cabinets)
         cabinet = self.cabinets[review['cabinet']]
         store = self.store(cabinet, stores)
         if forget_values(store.data,
                          learned_values(cabinet, review['data'])):
             store.changed = True
-        data = dict(document.data, results={
-            stage: result for stage, result in results.items()
-            if stage != 'stow'})
-        return Plan(document, path, transcript, data)
+        return plan
 
     def plan(self, documents: list, intake: Path) -> tuple:
         """Check every document before anything changes (see check), and

@@ -33,9 +33,11 @@ its stage **and every later one**, through stow (see
 `--through STAGE` stops each document after STAGE, e.g.
 `--through classify` for no review.
 
+To file a stowed document again with corrected values, name it to a stage
+command: `filez4eva review ID` re-opens its review and stows it again (see
+[Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values)).
 One more command undoes a stow: [`unstow ID`](recovery.md#undoing-a-stow) puts a
-stowed document back in the intake, reviewed, e.g. to file it again after it
-was stowed with the wrong values.
+stowed document back in the intake, reviewed.
 
 The main use case is one command:
 
@@ -110,8 +112,12 @@ How the stages fit together:
   A file transcribe can't handle (e.g. `.docx`) is filed that way by any
   run that goes on to review, even without the flag. See
   [Files transcribe can't handle](recovery.md#files-transcribe-cant-handle).
+- **`review ID`** on a stowed document re-files it in one run: it is taken
+  out, its review is re-opened, and it is stowed again where the corrected
+  record says (or left where it was if you quit). `review --stowed PATH...`
+  names documents by where they were stowed. See
+  [Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values).
 - **`unstow ID`** undoes a stow: the stowed document goes back to the
-  intake, reviewed, so you can review it again (`filez4eva review ID`) and
-  stow it with other values. `unstow --stowed PATH...` names documents by
-  where they were stowed, several at once. See
+  intake, reviewed, to file later. `unstow --stowed PATH...` names
+  documents by where they were stowed, several at once. See
   [Undoing a stow](recovery.md#undoing-a-stow).

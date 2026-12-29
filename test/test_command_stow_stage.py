@@ -247,27 +247,24 @@ class TestStowSelection(StowTestCase):
         self.assertTrue(source.is_file())
         self.assertFalse(self.stowed.exists())
 
-    def test_stowed_document_is_an_error(self):
-        # AC 4: nothing changes for any document
+    def test_stowed_document_is_stowed_again(self):
+        # #118: stow ID on a stowed document takes it out and stows it
+        # again with its record, where it was, by any form of its ID
         self.make_document(review=REVIEW)
         self.run_command()
-        other = self.make_document(f'{SECOND}.pdf', review=dict(
-            REVIEW, data=dict(DATA, date='20261003')))
         archived = (self.archive / f'{STAMP}.pdf.yml').read_text()
         for form in [STAMP, f'{STAMP}.pdf', f'{STAMP}.pdf.yml',
                      str(self.archive / f'{STAMP}.pdf.yml'),
                      str(self.archive / f'{STAMP}.pdf.md')]:
-            with self.subTest(form=form), self.assertRaisesRegex(
-                    Filez4EvaError,
-                    f'{STAMP} is stowed \\(its sidecar is '
-                    f'{self.archive / STAMP}.pdf.yml\\); `filez4eva unstow '
-                    f'{STAMP}` takes it back out'):
-                self.run_command([SECOND, form])
-        self.assertTrue(other.is_file())
-        self.assertNotIn('stow', self.results(other))
-        self.assertEqual((self.archive / f'{STAMP}.pdf.yml').read_text(),
-                         archived)
-        self.assertTrue(self.stowed.is_file())
+            with self.subTest(form=form):
+                out, command, _, _, _ = self.run_command([form])
+                self.assertEqual(out, str(self.stowed))
+                self.assertEqual(command.status, 'Stowed 1 file')
+                self.assertTrue(self.stowed.is_file())
+                self.assertEqual(self.intake_names(), ['archive'])
+                self.assertEqual(
+                    (self.archive / f'{STAMP}.pdf.yml').read_text(),
+                    archived)
 
     def test_two_documents_by_id(self):
         first = self.make_document(review=REVIEW)

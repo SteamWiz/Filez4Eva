@@ -1,10 +1,10 @@
 """Shared logic for the stage commands (transcribe, classify, review and
 stow, and ingest's run after it ingests): which documents a run works on
-(the documents in the intake, or the ones named by ID), the stages it
-runs (its own and every later one, through stow or --through STAGE), the
-order of work (a transcribe batch, then a per-file cycle through the
-later stages), the `results` in each document's X.yml sidecar, and
-per-file errors."""
+(the documents in the intake, or the ones named by ID, stowed ones
+included), the stages it runs (its own and every later one, through stow
+or --through STAGE), the order of work (a transcribe batch, then a
+per-file cycle through the later stages), the `results` in each
+document's X.yml sidecar, and per-file errors."""
 
 from pathlib import Path
 import sys
@@ -17,9 +17,9 @@ from wizlib.ui.shell_ui import Emphasis
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
 from filez4eva.command.ingest_command import (
-    files, intake_dir, intake_path, sidecar_path, top_level_documents,
-    write_sidecar)
-from filez4eva.documents import Documents
+    ARCHIVE, files, intake_dir, intake_lock, intake_path, sidecar_path,
+    top_level_documents, write_sidecar)
+from filez4eva.documents import Documents, NotIngested
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import DATE_FIELD, FIELD_NAME, Field, check_value
 
@@ -58,14 +58,6 @@ GIVEN_DONE = 'Given'
 
 # Line width of the generated paragraphs of `filez4eva COMMAND --help`
 HELP_WIDTH = 68
-
-
-def stowed_error(document) -> Filez4EvaError:
-    """The error for a stowed document named to a stage command, which
-    works on documents in the intake only"""
-    return Filez4EvaError(
-        f"{document.id} is stowed (its sidecar is {document.sidecar}); "
-        f"`filez4eva unstow {document.id}` takes it back out")
 
 
 def load_sidecar(path: Path) -> dict:
@@ -363,9 +355,25 @@ class StageCommand(Filez4EvaCommand):
     untranscribable: frozenset = frozenset()
 
     # The documents named on the command line (each an ID, a name in the
-    # intake, or a path; see Documents.find), to work on in the order given.
-    # None or empty for every document in the intake.
+    # intake, or a path; see Documents.find), in the intake or stowed, to
+    # work on in the order given. None or empty (and no --stowed) for every
+    # document in the intake.
     documents: list = None
+
+    # --stowed PATH: where stowed documents (or their transcripts) were
+    # stowed, to redo them, after the documents named by ID
+    stowed: list = None
+
+    # The stowed documents named (by ID or --stowed), by their path in the
+    # intake, set by select (see filez4eva.unstow_command.Stowed)
+    stowed_named: dict = None
+
+    # The stowed documents taken out to the intake for this run, by their
+    # path there (see filez4eva.restow.Restow), until they are stowed
+    # again or put back. Set by run() and shared with the run's other
+    # stage commands: review records no learned values for them (see
+    # remember) and won't delete them.
+    restowing: dict = None
 
     # The named documents that already have this stage or a later one, set
     # by select: the run does this stage again, and every later one (see
@@ -424,7 +432,8 @@ class StageCommand(Filez4EvaCommand):
             f"(e.g. --through {cls.stage} for just this stage); a STAGE "
             "before this one is an error.",
             "Which documents: given IDs, just those documents in the "
-            "intake, in the order given, each carried on from this stage: "
+            "intake or stowed, in the order given, each carried on from "
+            "this stage: "
             "a document that already had it (or a later one) has it done "
             "again, and every later stage too, while a stage it lacks "
             "before this one runs first. An ID is the stamp at the start "
@@ -436,9 +445,24 @@ class StageCommand(Filez4EvaCommand):
                else f"hasn't had {cls.stage} yet (documents already past "
                "it are left alone)")
             + ", taken from where it is; a file there without an X.yml "
-            "sidecar is left alone with a note. New files go through "
-            "`filez4eva ingest PATH`. A stowed document is an error: "
-            "`filez4eva unstow ID` takes it back out."]
+            "sidecar is left alone with a note (stowed documents are only "
+            "ever redone when named). New files go through `filez4eva "
+            "ingest PATH`.",
+            "Stowed documents: name them by ID, or with --stowed PATH "
+            "(where the document or its transcript was stowed; one or "
+            "more, so a shell glob works), mixed with documents in the "
+            "intake if you like; a document named twice counts once. Each "
+            "one is taken back out of storage as `filez4eva unstow` does, "
+            "redone from this stage, and stowed again where its new record "
+            "says (the same place is fine), with the learned values "
+            "counting the new record instead of the old one. If it isn't "
+            "stowed again (quit, skip, Ctrl-C, or a failure at any stage, "
+            "stow included), it goes back where it was, as it was: its "
+            "files, its archived sidecar and the learned values. A run "
+            "that can't stow it again (--through a stage before stow, or "
+            "no terminal when it needs a review) fails it before it is "
+            "touched; `filez4eva unstow ID` takes a document out of storage "
+            "instead."]
         paragraphs.extend(forward_help(cls.manual_ok))
         paragraphs.append(
             "Order: every document that needs it is transcribed first, "
@@ -456,11 +480,16 @@ class StageCommand(Filez4EvaCommand):
         add_forward_args(parser, cls.stage, cls.manual_ok)
         parser.add_argument(
             'documents', nargs='*', metavar='ID',
-            help="a document in the intake: its ID, its name there, its "
-            "transcript's or sidecar's, or a path to any of those (taken in "
-            "the order given). Default: every document in the intake that "
+            help="a document in the intake or stowed: its ID, its name in "
+            "the intake, its transcript's or sidecar's, or a path to any of "
+            "those in the intake or its archive (taken in the order given). "
+            "Default: every document in the intake that "
             + ("is there" if cls.stage == STOW
                else f"hasn't had {cls.stage} yet"))
+        parser.add_argument(
+            '--stowed', action='extend', nargs='+', metavar='PATH',
+            help="a stowed document to redo, by where it, or its "
+            "transcript, was stowed (one or more; repeatable)")
 
     @property
     def last(self) -> str:
@@ -745,11 +774,21 @@ class StageCommand(Filez4EvaCommand):
         if changed:
             write_sidecar(path, sidecar)
         if new_review:
-            # Imported here: filez4eva.stow imports the transcribe command,
-            # which imports this module
-            from filez4eva.stow import remember_values
-            remember_values(self.app, cabinet, data)
+            self.remember(path, cabinet, data)
         return full
+
+    def remember(self, path: Path, cabinet, data: dict):
+        """Record the values of the cabinet's learned fields in a record
+        just saved as results.review (see remember_values), unless the
+        document is a stowed one being redone: its values are recorded,
+        in place of its old record's, once it is stowed again (see
+        filez4eva.restow.relearn), so nothing is left to undo if it isn't"""
+        if path in (self.restowing or {}):
+            return
+        # Imported here: filez4eva.stow imports the transcribe command,
+        # which imports this module
+        from filez4eva.stow import remember_values
+        remember_values(self.app, cabinet, data)
 
     def announce(self, doing: str, path: Path, results: dict = None):
         """Send the stage line for a document on stderr (see stage_line),
@@ -779,20 +818,23 @@ class StageCommand(Filez4EvaCommand):
     def select(self, intake: Path) -> tuple:
         """Return (documents, message): the documents the run works on,
         listed before anything moves, and what to say if there are none.
-        With documents named, those documents in the order given, each
-        once, and the ones that already had this stage or a later one are
-        to have it again (redone). Otherwise the documents in the intake
-        that haven't had this stage yet (for stow, all of them), in name
-        order, with a note on stderr for each file there that isn't
-        ingested (it is left alone). Raises Filez4EvaError, before
-        anything moves, if a named document can't be found (see
-        Documents.find) or is stowed."""
+        With documents named (by ID or --stowed), those documents in the
+        order given, each once, as paths in the intake (see named), and
+        the ones that already had this stage or a later one, stowed ones
+        included, are to have it again (redone). Otherwise the documents
+        in the intake that haven't had this stage yet (for stow, all of
+        them), in name order, with a note on stderr for each file there
+        that isn't ingested (it is left alone). Raises Filez4EvaError,
+        before anything moves, if a named document can't be found (see
+        Documents.find and StowedDocuments)."""
         position = STAGES.index(self.stage)
-        if self.documents:
-            named = self.named(intake, self.documents)
+        self.stowed_named = {}
+        if self.is_named:
+            named = self.named(intake)
             self.redone = frozenset(
                 document for document in named
-                if progress(document) >= position)
+                if document in self.stowed_named
+                or progress(document) >= position)
             return named, None
         found, strays = top_level_documents(intake, intake)
         for stray in strays:
@@ -808,26 +850,163 @@ class StageCommand(Filez4EvaCommand):
             else 'the intake is empty'
         return todo, f"Nothing to {self.name}: {reason}"
 
-    @staticmethod
-    def named(intake: Path, args: list) -> list:
-        """The documents in the intake that the arguments name, in the
-        order given, each once, as paths in the intake. Every argument is
-        looked up before any is used. Raises Filez4EvaError if one can't be
-        found, or names a stowed document."""
-        documents = Documents(intake).find_all(args)
+    # The stowed documents of the intake, read on first use (see
+    # stowed_lookup)
+    _stowed_lookup = None
+
+    @property
+    def is_named(self) -> bool:
+        """True if documents are named, by ID or with --stowed"""
+        return bool(self.documents or self.stowed)
+
+    def stowed_lookup(self, intake: Path):
+        """The stowed documents of the intake, to look named ones up in
+        (see StowedDocuments), read on first use"""
+        # Imported here: the unstow command imports the stow command,
+        # which imports this module
+        from filez4eva.command.unstow_command import StowedDocuments
+        if self._stowed_lookup is None:
+            if self.cabinets is None:
+                from filez4eva.stow import load_cabinets
+                self.cabinets = load_cabinets(self.app.config)
+            self._stowed_lookup = StowedDocuments(
+                self.app, intake, self.cabinets, verb='redone')
+        return self._stowed_lookup
+
+    def recorded(self, intake: Path, path: Path) -> bool:
+        """True if a file outside the intake is where a stowed document
+        (or its transcript) was stowed. False if that can't be told (no
+        archive, or no cabinets configured)."""
+        if not (intake / ARCHIVE).is_dir():
+            return False
+        try:
+            return bool(self.stowed_lookup(intake).matching(path.absolute()))
+        except Filez4EvaError:
+            return False
+
+    def named(self, intake: Path) -> list:
+        """The documents that the IDs and then the --stowed paths name, in
+        the order given, each once, as paths in the intake (where a stowed
+        one goes when it is taken out; those are kept in stowed_named).
+        Every argument is looked up before any is used. Raises
+        Filez4EvaError if one can't be found, or more than one matches; a
+        file outside the intake that is recorded as stowed points to
+        --stowed."""
+        try:
+            documents = Documents(intake).find_all(self.documents or [])
+        except NotIngested as error:
+            if not error.in_intake and self.recorded(intake, error.path):
+                raise Filez4EvaError(
+                    f"{error.arg} is not a document ID; to {self.name} the "
+                    f"document stowed there: filez4eva {self.name} "
+                    f"--stowed {error.path}") from error
+            raise
+        paths = []
+
+        def add(path: Path, stowed=None):
+            # A stowed document has one archived sidecar per name
+            if stowed is not None and path in self.stowed_named:
+                return
+            if path in paths:
+                raise Filez4EvaError(
+                    f"{path.name} is in the intake and stowed too (its "
+                    f"sidecar is {self.stowed_named.get(path, stowed).sidecar}"
+                    ")")
+            paths.append(path)
+            if stowed is not None:
+                self.stowed_named[path] = stowed
         for document in documents:
-            if document.stowed:
-                raise stowed_error(document)
-        return [document.path(intake) for document in documents]
+            add(document.path(intake), self.stowed_lookup(intake).named(
+                document) if document.stowed else None)
+        for given in self.stowed or []:
+            found = self.stowed_lookup(intake).find(given)
+            add(intake / found.name, found)
+        return paths
 
     def fail(self, entry: list, error: Exception):
         """Report a document that failed; the run carries on without it"""
         document, current = entry
         self.failed += 1
+        self.failing.add(document)
         moved = f" (now {current})" if current != document else ''
+        stowed = (self.stowed_named or {}).get(document)
+        if stowed is not None:
+            document, moved = stowed.id, f" (stowed at {stowed.location})"
         self.app.ui.send(
             f"Failed to {self.name} {document}{moved}: {error}",
             Emphasis.ERROR)
+
+    def refuse(self, stowed):
+        """Raise Filez4EvaError if the run can't stow a stowed document
+        again: it stops before stow (--through), or the document needs a
+        review (it is redone from review or before) and there is no
+        terminal"""
+        instead = f"`filez4eva unstow {stowed.id}` takes it out of " \
+            "storage instead"
+        if not self.reaches(STOW):
+            raise Filez4EvaError(
+                f"it is stowed, and --through {self.last} would leave it "
+                f"out of storage; {instead}")
+        if not self.tty and STAGES.index(self.stage) <= STAGES.index(REVIEW):
+            raise Filez4EvaError(
+                "it is stowed and needs a review to be stowed again, but "
+                f"there is no terminal to review it at; {instead}")
+
+    def take_out(self, work: list, intake: Path) -> list:
+        """Take each stowed document named back out to the intake (see
+        filez4eva.restow.take_out), into restowing, under the intake lock,
+        before any stage starts. One the run can't stow again (see refuse)
+        or can't take out fails, with nothing changed for it. Return the
+        entries that didn't fail."""
+        if not self.stowed_named:
+            return work
+        # Imported here: it imports the stow command, which imports this
+        # module
+        from filez4eva.restow import take_out
+        kept = []
+        with intake_lock(intake):
+            for entry in work:
+                stowed = self.stowed_named.get(entry[1])
+                if stowed is not None:
+                    try:
+                        self.refuse(stowed)
+                        self.restowing[entry[1]] = take_out(
+                            stowed, intake, self.cabinets)
+                    except Filez4EvaError as error:
+                        self.fail(entry, error)
+                        continue
+                kept.append(entry)
+        return kept
+
+    def settle(self, entry: list):
+        """When the run is over for a stowed document taken out (see
+        take_out): if it was stowed again, have the learned values count
+        its new record instead of its old one; otherwise put it back where
+        it was, as it was (see filez4eva.restow.put_back). Never raises: a
+        failure to put it back is reported, and fails the document."""
+        restow = (self.restowing or {}).get(entry[1])
+        if restow is None or restow.settled:
+            return
+        restow.settled = True
+        # Imported here: it imports the stow command, which imports this
+        # module
+        from filez4eva.restow import put_back, relearn, restowed
+        if restowed(restow):
+            relearn(self.app, restow, self.cabinets)
+            return
+        try:
+            put_back(restow)
+        except Filez4EvaError as error:
+            self.app.ui.send(
+                f"Could not put {restow.id} back where it was stowed: "
+                f"{error}", Emphasis.ERROR)
+            if entry[0] not in self.failing:
+                self.failed += 1
+                self.failing.add(entry[0])
+            return
+        self.app.ui.send(
+            f"Left {restow.id} stowed at {restow.document.location}",
+            Emphasis.INFO)
 
     def outstanding(self, path: Path, results: dict) -> dict:
         """A document's results as the run sees them: for a document named
@@ -886,7 +1065,7 @@ class StageCommand(Filez4EvaCommand):
         """The order of the per-file cycle: as given for documents named
         on the command line, and otherwise the most advanced first (by the
         latest stage they've had), in name order within each group"""
-        if self.documents:
+        if self.is_named:
             return work
         return sorted(work, key=lambda entry: (-progress(entry[1]),
                                                entry[1].name))
@@ -957,6 +1136,11 @@ class StageCommand(Filez4EvaCommand):
                     self.counts.get(outcome.label, 0) + 1
             except (Filez4EvaError, OSError) as error:
                 self.fail(entry, error)
+            finally:
+                # A stowed document taken out is stowed again or put back
+                # before the next document starts (also on quit or
+                # Ctrl-C)
+                self.settle(entry)
 
     def run(self) -> str:
         """Run the stage, and every later one up to the last (see
@@ -973,8 +1157,12 @@ class StageCommand(Filez4EvaCommand):
         # Documents transcribe can't handle, shared with the run's other
         # commands (review files them as under --manual)
         self.untranscribable = set()
+        # Stowed documents taken out to be redone, shared too (review
+        # records no learned values for them)
+        self.restowing = {}
         for command in self.pipeline:
             command.untranscribable = self.untranscribable
+            command.restowing = self.restowing
         intake = intake_dir(self.app.config)
         todo, empty = self.select(intake)
         if not todo:
@@ -995,19 +1183,32 @@ class StageCommand(Filez4EvaCommand):
             for label in command.outcomes:
                 self.counts[label] = 0
         self.failed = 0
+        # The documents that failed
+        self.failing = set()
         # Documents stopped before review: no terminal to prompt at
         self.stopped = 0
         self.tty = terminal() if self.reaches(REVIEW) else True
         lines = []
         # [document as selected, its current path]
         work = [[document, document] for document in todo]
+        everything = list(work)
         quitted = False
-        work = self.transcribe_all(work, transcriber, lines)
-        if chain:
-            try:
-                self.cycle(self.order(work), chain, lines)
-            except StopRun:
-                quitted = True
+        try:
+            work = self.take_out(work, intake)
+            kept = self.transcribe_all(work, transcriber, lines)
+            for entry in work:
+                if entry not in kept:
+                    self.settle(entry)
+            if chain:
+                try:
+                    self.cycle(self.order(kept), chain, lines)
+                except StopRun:
+                    quitted = True
+        finally:
+            # Every stowed document taken out and not stowed again goes
+            # back where it was, whatever ended the run
+            for entry in everything:
+                self.settle(entry)
         if self.stopped:
             self.app.ui.send(
                 f"Stopped before review: {files(self.stopped)} (no "

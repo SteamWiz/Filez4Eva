@@ -596,21 +596,23 @@ class TestTranscribeCommand(TranscribeTestCase):
             t.assert_not_called()
         self.assertNotIn('transcribe', read_sidecar(document)['results'])
 
-    def test_stowed_document_is_an_error(self):
-        # AC 4
+    def test_stowed_document_without_a_stow_location_is_an_error(self):
+        # #118: a stowed document can be redone, but only one whose
+        # archived sidecar records where it was stowed
         document = self.make_document(f'{STAMP}.pdf')
         archive = self.intake / 'archive'
         sidecar = self.make('20261025-140307-043.pdf.yml', 'results: {}',
                             archive)
+        config = {'filez4eva_target': str(self.source / 'target')}
         for name in ['20261025-140307-043', '20261025-140307-043.pdf',
                      str(archive / '20261025-140307-043.pdf'),
                      str(sidecar)]:
             with self.subTest(name=name), patch(TRANSCRIBE) as t, \
                     self.assertRaisesRegex(
                         Filez4EvaError,
-                        '20261025-140307-043 is stowed .*; `filez4eva unstow '
-                        '20261025-140307-043` takes it back out'):
-                self.run_command([STAMP, name])
+                        "20261025-140307-043 can't be redone: its sidecar "
+                        ".* records no stow location"):
+                self.run_command([STAMP, name], config=config)
             t.assert_not_called()
         self.assertNotIn('transcribe', read_sidecar(document)['results'])
         self.assertEqual(sidecar.read_text(), 'results: {}')

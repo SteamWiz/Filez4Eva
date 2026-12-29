@@ -106,6 +106,11 @@ Other rules:
   `Nothing to review (1 file already reviewed)`). To review it again, name
   it: `filez4eva review ID` re-opens its review (see
   [Reviewing a document again](recovery.md#reviewing-a-document-again)).
+- A stowed document can be named too, by ID or with `--stowed PATH`: it
+  is taken out of storage, its review re-opened, and it is stowed again
+  where the confirmed record says; quit, skip or a failure leaves it
+  stowed where it was, as it was, and delete is refused for it (see
+  [Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values)).
 - With [complete given data](given-data.md) (the cabinet and every field),
   a document isn't classified or shown: the record is saved as
   `results.review` with `input: true`, and counted as `Given`.

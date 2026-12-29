@@ -71,7 +71,9 @@ Which documents a stage command works on:
   it)`). Subdirectories of the intake, such as `archive/`, are never
   touched.
 - **IDs** (zero or more, after the options): just those documents, in the
-  order given, each carried on from the command's stage. A stage the
+  order given, each carried on from the command's stage. A stowed
+  document can be named too, by ID or with `--stowed PATH` (see
+  [Stowed documents](#stowed-documents) below). A stage the
   document has already had is **done again**, and so is every later one:
   - `transcribe ID` transcribes it again (a new model call), then
     classifies, reviews and stows it;
@@ -108,8 +110,42 @@ error, changing nothing, if one:
 - is an existing file that isn't an ingested document, such as
   `~/Desktop/bill.pdf` or a file dropped in the intake by hand: the
   message suggests `filez4eva ingest PATH`;
-- is a stowed document: the message says that `filez4eva unstow ID` takes
-  it back out (see [Undoing a stow](recovery.md#undoing-a-stow)).
+- is a file outside the intake where a document was stowed: the message
+  suggests `--stowed PATH` instead.
+
+The same goes for a `--stowed PATH` that no archived sidecar records as
+stowed, or more than one does.
+
+### Stowed documents
+
+A stage command takes stowed documents as well as documents in the intake,
+by ID (any form above, e.g. a path to the sidecar in `<intake>/archive/`)
+or with `--stowed PATH ...` (one or more paths where a document or its
+transcript was stowed, so a shell glob works). Both can be mixed with
+documents in the intake in one run, and a document named twice counts
+once. With no IDs and no `--stowed`, a stage command never picks up a
+stowed document.
+
+Each stowed document is taken back out of storage (its file and transcript
+move back to the intake, as with [`unstow`](recovery.md#undoing-a-stow))
+before the transcribe batch, redone from the command's stage and every
+later one like any document named, and stowed again at the destination its
+new record gives: `review ID` re-opens its review, `classify ID`
+classifies it again and then reviews it, `transcribe ID` transcribes it
+again first, and `stow ID` stows it again with the record it has. Once it
+is stowed again, the [learned values](learned-values.md) count its new
+record instead of its old one. The same destination as before is fine.
+
+If it isn't stowed again (quit, skip, empty input at a prompt, Ctrl-C, or
+a failure at any stage, stow included), it goes back where it was, as it
+was: its files, its archived sidecar and the learned values. Quit ends the
+run; after a skip or a failure the run carries on with the next document.
+
+A run that can't stow it again fails it before it is touched, with a
+message saying `filez4eva unstow ID` takes it out of storage instead:
+`--through` a stage before stow, or no terminal when it needs a review
+(it does for every stage command but `stow`). See
+[Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values).
 
 The order of work:
 
