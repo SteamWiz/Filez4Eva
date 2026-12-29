@@ -12,13 +12,13 @@ concurrency:
 
 jobs:
   build:
-    uses: steamwiz/actions/.github/workflows/mdbook-build.yml@v1
+    uses: steamwiz/actions/.github/workflows/mdbook-build.yml@v1.1.0
     with:
       output-dir: book
 
   deploy:
     needs: build
-    uses: steamwiz/actions/.github/workflows/cloudflare-deploy.yml@v1
+    uses: steamwiz/actions/.github/workflows/cloudflare-deploy.yml@v1.1.0
     with:
       cloudflare-project-name: steamwiz-filez4eva
       directory: .
