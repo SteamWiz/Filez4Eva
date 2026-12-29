@@ -22,7 +22,7 @@ no terminal stops before review on its own. See
 | `filez4eva review` (review, don't stow) | `filez4eva review --through review` |
 | `filez4eva review --again ID` | `filez4eva review ID` (it then stows the document; add `--through review` to keep it in the intake) |
 | `filez4eva review --again ID`, then `filez4eva stow ID` | `filez4eva review ID` |
-| `filez4eva stow --only` (just the reviewed documents) | `filez4eva stow ID ...` with their IDs, or run without a terminal: every unreviewed document stops before review |
+| `filez4eva stow --only` (just the reviewed documents) | `filez4eva stow ID ...` with their IDs |
 | `filez4eva classify --only` | `filez4eva classify --through classify ID ...` with the IDs of the transcribed documents |
 
 - **`review --again` and `--only` are gone**, and using either gives the

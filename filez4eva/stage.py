@@ -900,8 +900,10 @@ class StageCommand(Filez4EvaCommand):
         stands in for classify and review, and for review alone on a
         document already classified with the same values. A document
         named to have this stage again (see outstanding) goes through it
-        and every later stage, with no give, so it always reaches the
-        review menu. When the run can't prompt (no terminal), a document
+        and every later stage, with no give if it has a cabinet saved, so
+        it always reaches the review menu; with none saved (e.g. transcribe
+        ID on a document never classified), it is given one first, as
+        without an ID. When the run can't prompt (no terminal), a document
         stops before review, ready for `filez4eva review`. Each line of the
         run's last stage is kept for stdout. StopRun from act ends the
         run."""
@@ -911,7 +913,11 @@ class StageCommand(Filez4EvaCommand):
             try:
                 results = load_sidecar(current)['results']
                 self.check_given(current, results)
-                redo = current in self.redone
+                # A document done again keeps the cabinet saved for it; one
+                # with none saved yet (never classified or reviewed) is
+                # given one as any other document is
+                redo = current in self.redone \
+                    and saved_cabinet(results) is not None
                 results = self.outstanding(current, results)
                 # A document transcribe can't handle is filed as under
                 # --manual: no classify
@@ -925,8 +931,9 @@ class StageCommand(Filez4EvaCommand):
                 # passed, so it equals the classified values)
                 # Under --manual, nothing is classified: what is given is
                 # saved before review
-                # A document done again keeps its saved cabinet and given
-                # values as they are, and is never recorded without the menu
+                # A document done again with a saved cabinet keeps it and
+                # its given values as they are, and is never recorded
+                # without the menu
                 gives = not redo and (
                     CLASSIFY in stages or (REVIEW in stages and (
                         manual or self.given_complete(results))))

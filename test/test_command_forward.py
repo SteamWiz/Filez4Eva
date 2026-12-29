@@ -512,6 +512,30 @@ class TestNamedDocumentsAgain(ForwardTestCase):
                          'Transcribed 1 file | Classified 1 file | '
                          'Reviewed 1 file | Stowed 1 file')
 
+    def test_transcribe_id_never_classified_is_given_a_cabinet(self):
+        # Transcribed but never classified (e.g. after --through
+        # transcribe): no cabinet saved, so it is given one as without an ID
+        document = self.make_document(classify=None)
+        out, command, _, e, t = self.run_stage(TranscribeCommand,
+                                               document.name, keys='c')
+        t.assert_called_once()
+        e.assert_called_once()
+        self.assertEqual(out, str(self.stowed))
+        self.assertEqual(self.archived()['given']['cabinet'], 'default')
+        self.assertEqual(command.status,
+                         'Transcribed 1 file | Classified 1 file | '
+                         'Reviewed 1 file | Stowed 1 file')
+
+    def test_transcribe_id_never_classified_with_given_data(self):
+        # The run's given data counts for it too
+        document = self.make_document(classify=None)
+        out, command, _, e, t = self.run_stage(
+            TranscribeCommand, document.name, cabinet='default', **FLAGS)
+        t.assert_called_once()
+        e.assert_not_called()
+        self.assertEqual(out, str(self.destination(FLAGS['date'])))
+        self.assertTrue(self.archived()['review']['input'])
+
     def test_classify_id_classifies_again(self):
         # With its saved cabinet (no prompt) and given data
         document = self.reviewed()
