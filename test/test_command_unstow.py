@@ -24,7 +24,7 @@ from test.test_command_stow_stage import REVIEW, StowTestCase
 
 NAME = f'{STAMP}.pdf'
 
-# The corrected values, typed at review --again's update
+# The corrected values, typed at review ID's update
 FIXED = ['20261003', 'ebay', 'invoice']
 
 
@@ -272,13 +272,13 @@ class TestUnstowValues(UnstowTestCase):
 
 
 class TestRefile(UnstowTestCase):
-    """AC 4: unstow, review --again, stow"""
+    """AC 4: unstow, review ID (it was review --again ID), stow"""
 
     def test_refile_with_corrected_values(self):
         old = self.stow_new()
         out, _ = self.unstow(stowed=[old])
         _, command, _, e, t = self.run_review(keys='u', answers=FIXED,
-                                              again=out)
+                                              path=out)
         e.assert_not_called()
         t.assert_not_called()
         self.assertEqual(command.status, 'Reviewed 1 file')
@@ -298,10 +298,22 @@ class TestRefile(UnstowTestCase):
         self.assertEqual(self.counts(), {
             'account': {'amazon': 3, 'ebay': 1}, 'part': {'invoice': 1}})
 
+    def test_review_id_refiles_in_one_run(self):
+        # #117: review ID re-opens the review and stows the document
+        old = self.stow_new()
+        out, _ = self.unstow(stowed=[old])
+        stowed, command, _, e, _ = self.run_review(
+            keys='u', answers=FIXED, path=out, through=None)
+        e.assert_not_called()
+        new = self.target / '2026' / 'ebay' / '20261003-invoice.pdf'
+        self.assertEqual(stowed, str(new))
+        self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
+        self.assertEqual(self.intake_names(), ['archive'])
+
     def test_review_again_names_the_unstowed_document(self):
         old = self.stow_new()
         out, _ = self.unstow(stowed=[old])
-        self.run_review(keys='c', again=out)
+        self.run_review(keys='c', path=out)
         stowed, _, _, _, _ = self.run_command()
         self.assertEqual(stowed, str(old))
 

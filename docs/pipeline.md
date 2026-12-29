@@ -1,11 +1,55 @@
 # The staged pipeline
 
+## Everything forward
+
+A document goes through five stages: **ingest**, **transcribe**,
+**classify**, **review** and **stow**. Each stage has a command, and every
+stage command means "this stage and everything after it": it runs its own
+stage, then every later one, through stow.
+
+- `filez4eva ingest ~/Desktop/bill.pdf` takes a new file all the way: it is
+  ingested, transcribed, classified, reviewed and stowed.
+- `filez4eva ingest ~/Scans` does the same for every new file in a folder.
+- `filez4eva review` reviews every document in the intake that needs it,
+  and stows each one as soon as it's confirmed.
+- `filez4eva stow` stows every document in the intake, transcribing,
+  classifying and reviewing it first where needed.
+
+**`--through STAGE`** stops each document after STAGE. It works on every
+stage command, `ingest` included, and STAGE is one of `ingest`,
+`transcribe`, `classify`, `review` or `stow` (the default). A STAGE before
+the command's own is an error, before anything moves (e.g.
+`review --through classify`). For example:
+
+- `filez4eva ingest --through classify -c accounts ~/Scans` ingests,
+  transcribes and classifies, with no review: the unattended batch. Run
+  `filez4eva review` later to review and stow the documents.
+- `filez4eva classify --through classify` classifies the intake and stops.
+- `filez4eva ingest --through ingest ~/Scans` just ingests.
+
+Stdout has the paths from the run's last stage: the stowed paths, unless
+`--through` stops earlier (then the transcripts, the classified or
+reviewed documents, or the ingested files).
+
+### No terminal, no review
+
+Review is the one stage that needs you. When a run can't prompt, because
+there is no terminal (e.g. it runs from a scheduler or with its input from
+a file), it **stops before review** for every document that needs one: the
+document keeps the stages it finished and is ready for `filez4eva review`.
+The run says so on stderr, e.g.
+`Stopped before review: 3 files (no terminal); run filez4eva review`, and
+exits 0. A document whose [given data](given-data.md) is complete needs no
+review, so it still goes on to stow. A YAML record piped on stdin doesn't,
+by itself, count as no terminal: when a terminal is there, the prompts use
+it.
+
 ## Which documents, in what order
 
-This applies to the stage commands, `transcribe`, `classify`, `review` and
-`stow`. New files go through [`ingest`](ingest.md) first: the stage
-commands never take new files. So filing a new file takes two commands,
-e.g. `filez4eva ingest ~/Desktop/bill.pdf`, then `filez4eva stow`.
+New files go through [`ingest`](ingest.md), which takes a file or a
+folder, then carries the new documents on. The other stage commands,
+`transcribe`, `classify`, `review` and `stow`, work on documents already
+in the intake and never take new files.
 
 After ingest, a document is known by its **ID**: the stamp at the start of
 its name in the intake, e.g. `20261025-140307-042` for
@@ -13,16 +57,37 @@ its name in the intake, e.g. `20261025-140307-042` for
 [sidecar](sidecar.md) next to it there) or stowed (its sidecar in
 `<intake>/archive/`).
 
-Which documents a run works on:
+Which documents a stage command works on:
 
-- **No IDs:** the documents in the intake, that is, the files there with
-  an `X.yml` sidecar (`X.yml` and the transcript `X.md` belong to `X` and
-  are not documents themselves). A file in the intake with no sidecar (one
-  dropped in by hand) is left alone, with a note on stderr
-  (`Not ingested: FILE (left alone; filez4eva ingest INTAKE ingests it)`).
-  Subdirectories of the intake, such as `archive/`, are never touched.
+- **No IDs:** every document in the intake that doesn't have the command's
+  stage yet, each one carried from where it is through stow. Documents
+  already past that stage are left alone: `classify` doesn't touch
+  classified documents, `review` doesn't touch reviewed ones, and `stow`
+  takes every document in the intake. The documents in the intake are the
+  files there with an `X.yml` sidecar (`X.yml` and the transcript `X.md`
+  belong to `X` and are not documents themselves). A file in the intake
+  with no sidecar (one dropped in by hand) is left alone, with a note on
+  stderr (`Not ingested: FILE (left alone; filez4eva ingest INTAKE ingests
+  it)`). Subdirectories of the intake, such as `archive/`, are never
+  touched.
 - **IDs** (zero or more, after the options): just those documents, in the
-  order given. Each can be given as any of:
+  order given, each carried on from the command's stage. A stage the
+  document has already had is **done again**, and so is every later one:
+  - `transcribe ID` transcribes it again (a new model call), then
+    classifies, reviews and stows it;
+  - `classify ID` classifies it again, with its saved cabinet and given
+    data, then reviews and stows it;
+  - `review ID` re-opens its review (see
+    [Reviewing a document again](recovery.md#reviewing-a-document-again)),
+    then stows it;
+  - `stow ID` stows it, reviewing it first if it has no review.
+
+  Stages the document is missing before the named one run first, e.g.
+  `review ID` on a document that was never classified classifies it first.
+  The old results stay in its sidecar until new ones are saved, so quitting
+  or skipping at review leaves its review as it was.
+
+  Each ID can be given as any of:
   - the ID (`20261025-140307-042`);
   - the document's name in the intake (`20261025-140307-042.pdf`), its
     transcript's (`20261025-140307-042.pdf.md`) or its sidecar's
@@ -48,32 +113,35 @@ error, changing nothing, if one:
 
 The order of work:
 
-1. **Transcribe, in one batch:** every selected document that still needs
+1. **Ingest** (`ingest` only): every new file is moved into the intake.
+2. **Transcribe, in one batch:** every selected document that still needs
    a transcript is transcribed before any later stage starts on any
-   document. For `transcribe`, that's the whole run.
-2. **One document at a time:** for `classify`, `review` and `stow`, each
-   document then goes through its remaining stages, from classify up to the
-   command's stage, before the next document starts. Before a document is
-   classified, its cabinet is chosen (prompting for it if needed; see
+   document. A reviewed document needs no transcript to be stowed.
+3. **One document at a time:** each document then goes through its
+   remaining stages, classify, review and stow (up to `--through`), before
+   the next document starts. Before a document is classified, its cabinet
+   is chosen (prompting for it if needed; see
    [How a document's cabinet is chosen](cabinets.md#how-a-documents-cabinet-is-chosen)).
-   With `stow`, file 1 is classified, reviewed and stowed, then file 2 is
+   So file 1 is classified, reviewed and stowed, then file 2 is
    classified, reviewed and stowed, and so on.
 
-With no IDs, the most advanced documents come first in step 2: those
+With no IDs, the most advanced documents come first in step 3: those
 already reviewed, then those classified, then those only transcribed, in
 name order within each group. So `filez4eva stow` first stows the documents
 already reviewed, then reviews and stows the classified ones, then
-classifies, reviews and stows the rest. With IDs, the order given.
+classifies, reviews and stows the rest. With IDs (and for `ingest`), the
+order given.
 
-If there is nothing to do (no documents, or every one already has the
+If there is nothing to do (no documents, or every one is already past the
 command's stage), the command says so on stderr and exits 0, e.g.
 `Nothing to classify (2 files already classified)` or
 `Nothing to stow: the intake is empty`.
 
-A document that fails at any stage is reported on stderr and drops out of
-the run, which carries on with the others; quitting at review ends the run.
-Under `--only`, `classify`, `review` and `stow` transcribe nothing: a
-document that lacks an earlier stage is skipped with a note.
+Quitting or failing part-way: a document in the intake keeps the stages it
+finished. Quitting at review ends the run; skipping a document moves on to
+the next one; a document that fails at any stage is reported on stderr and
+drops out of the run, which carries on with the others (and exits
+non-zero at the end).
 
 `filez4eva --help` lists the commands, and `filez4eva COMMAND --help`
 describes one. Running `filez4eva` with no command is an error. The older
@@ -83,8 +151,8 @@ describes one. Running `filez4eva` with no command is an error. The older
 ## Progress output
 
 Every command says on stderr which stage is running on which file, so a
-long run never looks frozen. Stdout keeps only the result lines (paths),
-so a script can still capture them.
+long run never looks frozen. Stdout keeps only the result lines (paths
+from the run's last stage), so a script can still capture them.
 
 - **Before each stage starts on a document**, a line names the stage and
   the document. For `ingest`, the file's path as given:
@@ -93,8 +161,8 @@ so a script can still capture them.
   `Transcribing 20261025-140307-042.pdf (Scan 10.14.03.pdf)`, then
   `Classifying ...`, `Reviewing ...` (the heading of the review display)
   and `Stowing ...`. With several cabinets, the `Classifying` line comes
-  before the document's `Cabinet:` prompt. A document that already has the
-  stage gets no line, and neither do classify and review when
+  before the document's `Cabinet:` prompt. A stage that doesn't run on a
+  document gets no line, so neither do classify and review when
   [complete given data](given-data.md) stands in for them.
 - **After stowing**, a line with the stowed file's absolute path, e.g.
   `Stowed to /Users/me/Dropbox/accounts/2026/amazon/20261002-receipt.pdf`.

@@ -15,13 +15,20 @@ one at a time: each is [classified](classify.md) and
 [reviewed](review.md) if it hasn't been, then stowed, before the next
 one starts. With no IDs, the most advanced come first: `filez4eva stow`
 stows the documents already reviewed (without asking), then reviews and
-stows the classified ones, then classifies, reviews and stows the rest. So
-the main use case is:
+stows the classified ones, then classifies, reviews and stows the rest.
+Every stage command ends with stow (see
+[Everything forward](pipeline.md#everything-forward)), so the main use
+case is just:
 
 ```bash
-filez4eva ingest ~/Scans       # move the files into the intake
-filez4eva classify -c NAME     # unattended: transcribe, classify
-filez4eva stow                 # interactive: confirm or update, then stow
+filez4eva ingest ~/Scans       # ingest, transcribe, classify, review and stow every new file
+```
+
+or, with the slow part unattended:
+
+```bash
+filez4eva ingest --through classify -c NAME ~/Scans   # unattended: ingest, transcribe, classify
+filez4eva review                                      # interactive: confirm or update, then stow
 ```
 
 As for `classify`, a document's cabinet is chosen before it is classified:
@@ -29,16 +36,19 @@ As for `classify`, a document's cabinet is chosen before it is classified:
 has none saved yet; without it, and with several cabinets, `stow` prompts
 `Cabinet:` for each such document. A `--cabinet` that differs from the
 cabinet already saved for a document fails that document (e.g.
-`filez4eva classify -c accounts`, then
+`filez4eva classify --through classify -c accounts`, then
 `filez4eva stow -c memories`); the run carries on with the others.
 `--date`, `--field` and a record on stdin give values for every document
 too; with the cabinet and every field given, each document is stowed
 without the model or any prompt (see [Given data](given-data.md)).
 
 To review and stow every file in a directory in one interactive pass,
-ingest it, then stow: `filez4eva ingest ~/Scans`, then `filez4eva stow`.
-To stow just some documents, name them by ID:
-`filez4eva stow 20261025-140307-042 20261025-140307-043`.
+ingest it: `filez4eva ingest ~/Scans`. To stow just some documents in the
+intake, name them by ID:
+`filez4eva stow 20261025-140307-042 20261025-140307-043`. A run with no
+terminal stows the documents already reviewed (or with complete
+[given data](given-data.md)) and stops the rest before review (see
+[No terminal, no review](pipeline.md#no-terminal-no-review)).
 
 For each document that hasn't been reviewed, `stow` shows the proposed
 record and offers the same menu as [`review`](review.md): confirm,
@@ -67,8 +77,9 @@ Stowing a document:
 The absolute destination path is printed on stdout (and, on stderr,
 `Stowed to` the same path; see [Progress output](pipeline.md#progress-output)), so a
 script can capture it, e.g.
-`doc=$(filez4eva ingest file.pdf)`, then
-`dest=$(filez4eva stow -d 20240213 -f title=receipt "$doc")` (with
+`dest=$(filez4eva ingest -d 20240213 -f title=receipt file.pdf)`, or
+`dest=$(filez4eva stow -d 20240213 -f title=receipt ID)` for a document
+already in the intake (with
 [complete given data](given-data.md), nothing else is printed on stdout and
 nothing is asked).
 
@@ -77,14 +88,9 @@ nothing is asked).
   the file, its transcript or its archived `X.yml` would go, the document
   fails before anything moves and stays in the intake (see
   [Recovering a document that failed to stow](recovery.md#recovering-a-document-that-failed-to-stow)).
-- `--only` stows only documents already transcribed, classified and
-  reviewed (a reviewed document needs no transcript, e.g. one reviewed
-  with [`--manual`](recovery.md#filing-without-the-ai)). Any other file is left as it
-  is, with a note on stderr (e.g. `Skipped FILE: not reviewed yet`), and counted in the status, e.g.
-  `Skipped 1 file (not reviewed)`. Nothing is transcribed, classified or
-  reviewed. So `filez4eva review ID` followed by
-  `filez4eva stow --only` stows just the reviewed documents, without any
-  prompts and without dealing with the others.
+- A reviewed document needs no transcript to be stowed (e.g. one reviewed
+  with [`--manual`](recovery.md#filing-without-the-ai)): it isn't
+  transcribed first.
 - If a document fails, the error is reported on stderr and the run carries
   on with the next file. At the end, the documents that were stowed are
   printed and `stow` exits non-zero. If the file was stowed but its sidecar

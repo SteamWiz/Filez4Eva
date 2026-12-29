@@ -221,6 +221,8 @@ class TestIngestCommand(WizLibTestCase):
         command, stderr)"""
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(filez4eva_intake=str(self.intake))
+        # Just ingest, unless a test says otherwise
+        vals.setdefault('through', 'ingest')
         command = IngestCommand(app, path=str(path), **vals)
         with self.patchout(), self.patcherr() as e, \
                 self.patch_stream(stdin):
@@ -241,7 +243,8 @@ class TestIngestCommand(WizLibTestCase):
             cf.write(config)
             cf.flush()
             try:
-                Filez4EvaApp.start('--config', cf.name, 'ingest', *args,
+                Filez4EvaApp.start('--config', cf.name, 'ingest',
+                                   '--through', 'ingest', *args,
                                    debug=debug)
             except SystemExit as exit:
                 code = exit.code
@@ -545,7 +548,8 @@ class TestIngestCommand(WizLibTestCase):
                 name = ['f{}', 'f{}.md', 'f{}.pdf', 'f{}.pdf.md'][i % 4]
                 (source / name.format(i)).write_text(f'{run}/{i}')
             commands.append(subprocess.Popen(
-                [sys.executable, '-m', 'filez4eva', 'ingest', str(source)],
+                [sys.executable, '-m', 'filez4eva', 'ingest', '--through',
+                 'ingest', str(source)],
                 env=env, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL))
         for command in commands:

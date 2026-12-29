@@ -260,9 +260,11 @@ def transcribe_model(config) -> str:
     return config.get('filez4eva-transcribe-model') or DEFAULT_MODEL
 
 
-def transcribe_file(path: Path, model: str, api_key=None) -> tuple:
+def transcribe_file(path: Path, model: str, api_key=None,
+                    fresh: bool = False) -> tuple:
     """Transcribe a file in place, writing FILE.md next to it, unless that
-    transcript's sha256 already matches the file. Return (transcript path,
+    transcript's sha256 already matches the file (with fresh, it is
+    transcribed again all the same). Return (transcript path,
     'Transcribed' or 'Unchanged'). Nothing is ingested or moved. Raises
     Filez4EvaError if the file is missing, isn't a type the model
     transcribes (TRANSCRIBABLE; checked before any model call), or
@@ -273,7 +275,7 @@ def transcribe_file(path: Path, model: str, api_key=None) -> tuple:
         raise unsupported(path)
     sha256 = file_sha256(path)
     target = transcript_path(path)
-    if target.is_file():
+    if target.is_file() and not fresh:
         cached = read_transcript_header(target).get('sha256')
         if cached is not None and str(cached) == sha256:
             return target, 'Unchanged'
@@ -291,17 +293,22 @@ def transcribe_file(path: Path, model: str, api_key=None) -> tuple:
 
 class TranscribeCommand(StageCommand):
     """Transcribe the documents in the intake, or the ones named by ID, to
-    Markdown with Claude.
-    Writes X.md next to each document X in the intake and records
-    results.transcribe in X.yml. A text document is its own transcript: no
-    model call and no X.md, just results.transcribe with `raw: true`."""
+    Markdown with Claude, then take them on through classify, review and
+    stow (see StageCommand.run). Writes X.md next to each document X in the
+    intake and records results.transcribe in X.yml. A text document is its
+    own transcript: no model call and no X.md, just results.transcribe with
+    `raw: true`. ingest's run after it ingests is a TranscribeCommand too
+    (see IngestCommand)."""
 
     name = 'transcribe'
     summary = 'transcribe documents to Markdown (X.md) with an AI model'
     description = """
         Transcribe documents to Markdown with an AI model, writing X.md next
         to each document X in the intake and recording results.transcribe
-        in its X.yml sidecar. Prints each transcript's path.
+        in its X.yml sidecar, then classify, review and stow them (see
+        Everything forward below). With --through transcribe, prints each
+        transcript's path. `filez4eva transcribe ID` transcribes a
+        document again, with a new model call, and carries it on.
 
         The model transcribes PDF and image files (.pdf, .png, .jpg,
         .jpeg, .gif, .webp). Any other file whose content is UTF-8 text
@@ -309,7 +316,8 @@ class TranscribeCommand(StageCommand):
         it is its own transcript, so there is no model call and no X.md;
         results.transcribe records `raw: true`, later stages read the file
         itself, and its path is printed. Any other file fails as an
-        unsupported file type."""
+        unsupported file type, unless the run goes on to review, where it
+        is filed by hand (see Manual in `filez4eva review --help`)."""
     stage = 'transcribe'
     done = 'Transcribed'
     doing = 'Transcribing'
@@ -334,7 +342,9 @@ class TranscribeCommand(StageCommand):
         transcript: record results.transcribe with `raw: true` and its
         length, with no model call and no X.md (one already there is left
         alone and never used), count it as TEXT_DONE, and return its
-        path."""
+        path. A document named to be transcribed again (see
+        StageCommand.redone) is sent to the model again, whatever its
+        transcript."""
         if not path.is_file():
             raise Filez4EvaError(f"File {path} must exist")
         text = read_text(path)
@@ -346,7 +356,9 @@ class TranscribeCommand(StageCommand):
             })
             self.outcome = TEXT_DONE
             return str(path)
-        target, _ = transcribe_file(path, self.model, self.api_key)
+        # A document named to be transcribed again gets a new transcript
+        target, _ = transcribe_file(path, self.model, self.api_key,
+                                    fresh=path in self.redone)
         at = ingest_command.now()
         try:
             text = target.read_text(encoding='utf-8')

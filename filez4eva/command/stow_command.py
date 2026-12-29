@@ -4,10 +4,8 @@ from wizlib.ui.shell_ui import Emphasis
 
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
-from filez4eva.command.classify_command import ClassifyCommand
 from filez4eva.command.ingest_command import archived_sidecar, sidecar_path
-from filez4eva.command.review_command import ReviewCommand
-from filez4eva.command.transcribe_command import TranscribeCommand, is_raw
+from filez4eva.command.transcribe_command import is_raw
 from filez4eva.error import Filez4EvaError
 from filez4eva.stage import StageCommand, load_sidecar, record_result
 from filez4eva.stow import Stower
@@ -43,11 +41,10 @@ def text(value):
 
 class StowCommand(StageCommand):
     """Stow the documents in the intake, or the ones named by ID, into
-    their cabinets,
-    transcribing, classifying and reviewing them first if needed. Each
-    document is stowed as soon as it is confirmed: the file and its
-    transcript move to the cabinet chosen at review, results.stow is
-    recorded, and X.yml moves to <intake>/archive/.
+    their cabinets, transcribing, classifying and reviewing them first if
+    needed. Each document is stowed as soon as it is confirmed: the file
+    and its transcript move to the cabinet chosen at review, results.stow
+    is recorded, and X.yml moves to <intake>/archive/.
 
     Given data (--cabinet, --date, --field NAME=VALUE, or a record on
     stdin) applies to every document in the run, as for classify and
@@ -62,21 +59,20 @@ class StowCommand(StageCommand):
         has none: it is its own transcript), into its cabinet, named by the
         cabinet's pattern, then record results.stow and move its X.yml
         sidecar to <intake>/archive/. A document not reviewed yet is
-        classified and reviewed first where needed, and stowed as soon as
-        it's confirmed. Learned values are recorded when a record is
-        reviewed, not when it is stowed. Prints each destination.
-
-        Main use: `filez4eva ingest ~/Scans`, then
-        `filez4eva classify -c NAME`, then `filez4eva stow`.
+        transcribed, classified and reviewed first where needed, and
+        stowed as soon as it's confirmed. Learned values are recorded when
+        a record is reviewed, not when it is stowed. Prints each
+        destination. With no IDs, every document in the intake.
 
         Given data (--cabinet, --date, --field, or a YAML record on stdin
         with `cabinet` and the fields under `data`) applies to every
         document in the run. With the cabinet and every field given, each
         document is stowed with that record, with no model call and no
-        prompt, e.g. `doc=$(filez4eva ingest file.pdf)`, then
-        `dest=$(filez4eva stow -d 20240213 -f title=receipt "$doc")`.
-        Otherwise the model fills in the other fields and the
-        record is reviewed as usual (see Given data below).
+        prompt, e.g. `dest=$(filez4eva stow -d 20240213 -f title=receipt
+        ID)`, or for a new file `filez4eva ingest -d 20240213 -f
+        title=receipt file.pdf`. Otherwise the model fills in the other
+        fields and the record is reviewed as usual (see Given data
+        below).
 
         With --manual, nothing is transcribed or classified: the fields
         are typed in at prompts and confirmed at the review menu, then the
@@ -89,7 +85,6 @@ class StowCommand(StageCommand):
     stage = 'stow'
     done = 'Stowed'
     doing = 'Stowing'
-    requires = (TranscribeCommand, ClassifyCommand, ReviewCommand)
     manual_ok = True
 
     def stower(self, path: Path, review: dict, raw: bool = False) -> Stower:

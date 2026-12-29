@@ -2,7 +2,57 @@
 
 ## Upgrading from version 6
 
-After ingest, a document is known by its **ID**, the stamp at the start of
+**Every stage command now runs forward, through stow.** `ingest`,
+`transcribe`, `classify`, `review` and `stow` run their stage and every
+later one, so `filez4eva ingest FILE` files a new file all the way, and
+`filez4eva review` reviews and stows every document in the intake that
+needs it. `--through STAGE` stops each document after STAGE, and a run with
+no terminal stops before review on its own. See
+[Everything forward](pipeline.md#everything-forward).
+
+| Instead of | Use |
+|------------|-----|
+| `filez4eva stow FILE` | `filez4eva ingest FILE` |
+| `filez4eva stow ~/Scans` | `filez4eva ingest ~/Scans` |
+| `filez4eva classify -c NAME ~/Scans` | `filez4eva ingest --through classify -c NAME ~/Scans` |
+| `filez4eva stow --manual -c NAME FILE` | `filez4eva ingest --manual -c NAME FILE` |
+| `dest=$(filez4eva stow -d DATE -f NAME=VALUE FILE)` | `dest=$(filez4eva ingest -d DATE -f NAME=VALUE FILE)` |
+| `filez4eva ingest ~/Scans` (just ingest) | `filez4eva ingest --through ingest ~/Scans` |
+| `filez4eva classify -c NAME` (the intake, then stop) | `filez4eva classify --through classify -c NAME` |
+| `filez4eva review` (review, don't stow) | `filez4eva review --through review` |
+| `filez4eva review --again ID` | `filez4eva review ID` (it then stows the document; add `--through review` to keep it in the intake) |
+| `filez4eva review --again ID`, then `filez4eva stow ID` | `filez4eva review ID` |
+| `filez4eva stow --only` (just the reviewed documents) | `filez4eva stow ID ...` with their IDs |
+| `filez4eva classify --only` | `filez4eva classify --through classify ID ...` with the IDs of the transcribed documents |
+
+- **`review --again` and `--only` are gone**, and using either gives the
+  usual error for an unknown option. Naming a document to a stage command
+  replaces `--again`: `review ID` re-opens its review, `classify ID`
+  classifies it again (with its saved cabinet and given data), and
+  `transcribe ID` transcribes it again, each then carrying on through
+  stow. Several IDs work, and given data that matches the saved record is
+  fine. See
+  [Reviewing a document again](recovery.md#reviewing-a-document-again).
+- **With no IDs, a stage command takes only the documents that don't have
+  its stage yet.** `review` leaves reviewed documents alone and `classify`
+  classified ones (`Already reviewed` and the like are no longer counted
+  in the status); `stow` still takes every document in the intake.
+- **`ingest` takes the later stages' options:** `--through`, `--cabinet`,
+  `--date`, `--field` and `--manual`. Its stdin is still the source
+  metadata, so a given-data record on stdin works only on the other stage
+  commands, after ingest. With `--through ingest` it prints the new paths
+  as before; otherwise it prints what the run's last stage prints (the
+  stowed paths, by default).
+- **`transcribe` takes `--cabinet`, `--date` and `--field`** too, since it
+  now goes on through classify. A run that goes on to review files a file
+  transcribe can't handle (e.g. `.docx`) by hand, as `review` and `stow`
+  did; `--through transcribe` or `--through classify` still fails it.
+- **No terminal, no review:** a run that can't prompt (e.g. from cron)
+  stops each document that needs a review before review, says
+  `Stopped before review: N files (no terminal); run filez4eva review` on
+  stderr, and exits 0.
+
+Also in version 7: after ingest, a document is known by its **ID**, the stamp at the start of
 its name in the intake (e.g. `20261025-140307-042` for
 `20261025-140307-042.pdf`), and every command that works on ingested
 documents names them by ID. See
@@ -15,21 +65,12 @@ documents names them by ID. See
   `filez4eva stow --ingested 20261025-140307-042.pdf` is now
   `filez4eva stow 20261025-140307-042` (the name still works too). They
   are taken in the order given, as with `--ingested`; with none, the
-  command works on every document in the intake, as before.
-  `review --again` takes any of the same forms.
+  command works on the documents in the intake.
 - **New files go through `ingest`.** The stage commands no longer take a
   file or directory of new files: a file that isn't an ingested document
   (e.g. `~/Desktop/bill.pdf`) is an error suggesting
-  `filez4eva ingest PATH`. Filing a new file now takes two commands:
-
-  | Instead of | Use |
-  |------------|-----|
-  | `filez4eva stow FILE` | `filez4eva ingest FILE`, then `filez4eva stow` (or `filez4eva stow ID`, with the ID from the path `ingest` prints) |
-  | `filez4eva classify -c NAME ~/Scans` | `filez4eva ingest ~/Scans`, then `filez4eva classify -c NAME` |
-  | `filez4eva stow --manual -c NAME FILE` | `filez4eva ingest FILE`, then `filez4eva stow --manual -c NAME ID` |
-  | `dest=$(filez4eva stow -d DATE -f NAME=VALUE FILE)` | `doc=$(filez4eva ingest FILE)`, then `dest=$(filez4eva stow -d DATE -f NAME=VALUE "$doc")` |
-
-  `ingest` itself is unchanged.
+  `filez4eva ingest PATH`, which now carries the new files on through stow
+  (see the table above).
 - **A stowed document named to a stage command is an error**, which says
   that `filez4eva unstow ID` takes it back out. Nothing changes for any
   document.
@@ -52,23 +93,20 @@ documents names them by ID. See
 The `stow-file`, `scan-dir` and `process` commands have been removed, with
 no aliases: running one gives the usual error for an unknown command.
 Running `filez4eva` with no command no longer scans a directory; it is an
-error too. Use the [five commands](getting-started.md#the-five-commands) instead:
+error too. Use the [five commands](getting-started.md#the-five-commands) instead.
+`ingest` takes each file all the way to its cabinet (see
+[Upgrading from version 6](#upgrading-from-version-6)); `ID` is a
+document's ID in the intake.
 
 | Instead of | Use |
 |------------|-----|
-In the table, `ID` is the document's ID, from the path `filez4eva ingest
-FILE` prints (see [Upgrading from version 6](#upgrading-from-version-6)).
-Leaving it out works on every document in the intake.
-
-| Instead of | Use |
-|------------|-----|
-| `filez4eva stow-file FILE` with `--date`, `--field NAME=VALUE` or a record on stdin (and possibly `--cabinet`) giving every value | `filez4eva ingest FILE`, then `filez4eva stow ID` with the same flags or stdin record: no model call and no prompts, and only the destination is printed. See [Given data](given-data.md). |
-| `filez4eva stow-file FILE` with some values given, typing the rest at the prompts | `filez4eva ingest FILE`, then `filez4eva stow ID` with the values you know (e.g. `filez4eva stow -c CABINET -d DATE ID`): the model proposes the rest, and you confirm or update the record. Nothing is prompted for before the run. |
-| `filez4eva stow-file FILE`, typing every value at the prompts | `filez4eva ingest FILE`, then `filez4eva stow -c CABINET ID` to have the model propose the values for that cabinet, which you confirm or update (update edits every value). |
-| `filez4eva scan-dir DIR`, or `filez4eva` on its own with `source:` configured | `filez4eva ingest DIR`, then `filez4eva classify -c NAME` (unattended), then `filez4eva stow`; or `filez4eva stow` for one interactive pass. The menu offers confirm, update, redo, skip, preview, delete and quit. |
-| `filez4eva process FILE` | `filez4eva ingest FILE`, then `filez4eva stow ID`: it asks for the cabinet if there are several, transcribes and classifies the file, asks you to confirm or update the record, then stows it. |
-| `filez4eva process --cabinet NAME FILE` | `filez4eva ingest FILE`, then `filez4eva stow --cabinet NAME ID`, or `filez4eva classify --cabinet NAME ID`, then `filez4eva stow`. |
-| `filez4eva process --dry-run FILE` | `filez4eva ingest FILE`, then `filez4eva review ID`, which saves the confirmed record without moving the file into a cabinet; then `filez4eva stow`. |
+| `filez4eva stow-file FILE` with `--date`, `--field NAME=VALUE` or a record on stdin (and possibly `--cabinet`) giving every value | `filez4eva ingest FILE` with the same flags (or `filez4eva ingest --through ingest FILE`, then `filez4eva stow ID` with the stdin record): no model call and no prompts, and only the destination is printed. See [Given data](given-data.md). |
+| `filez4eva stow-file FILE` with some values given, typing the rest at the prompts | `filez4eva ingest FILE` with the values you know (e.g. `filez4eva ingest -c CABINET -d DATE FILE`): the model proposes the rest, and you confirm or update the record. Nothing is prompted for before the run. |
+| `filez4eva stow-file FILE`, typing every value at the prompts | `filez4eva ingest -c CABINET FILE` to have the model propose the values for that cabinet, which you confirm or update (update edits every value), or `filez4eva ingest --manual -c CABINET FILE` to type them in. |
+| `filez4eva scan-dir DIR`, or `filez4eva` on its own with `source:` configured | `filez4eva ingest DIR` for one interactive pass; or `filez4eva ingest --through classify -c NAME DIR` (unattended), then `filez4eva review`. The menu offers confirm, update, redo, skip, preview, delete and quit. |
+| `filez4eva process FILE` | `filez4eva ingest FILE`: it asks for the cabinet if there are several, transcribes and classifies the file, asks you to confirm or update the record, then stows it. |
+| `filez4eva process --cabinet NAME FILE` | `filez4eva ingest --cabinet NAME FILE`. |
+| `filez4eva process --dry-run FILE` | `filez4eva ingest --through review FILE`, which saves the confirmed record without moving the file into a cabinet; then `filez4eva stow`. |
 
 Differences to be aware of:
 
@@ -76,15 +114,16 @@ Differences to be aware of:
   cabinets and no `-c NAME`, `classify` (and `review` and `stow`, for a
   document they classify) prompts `Cabinet:` for each document before
   classifying it. The unattended main use is now
-  `filez4eva ingest ~/Scans`, then `filez4eva classify -c NAME`. See
+  `filez4eva ingest --through classify -c NAME ~/Scans`. See
   [How a document's cabinet is chosen](cabinets.md#how-a-documents-cabinet-is-chosen).
 - `review` no longer has a `Cabinet:` prompt when you accept a record:
   the cabinet saved before classify is used. Confirm (c) now saves the
   proposed record as it is, without prompts; update (u) edits the values,
   and redo (r) changes the cabinet and classifies again.
 - [Given data](given-data.md) (`--cabinet`, `--date`, `--field` and a record
-  on stdin) works on `classify`, `review` and `stow`, for every document in
-  the run: the intake, or the documents named by ID. Only the
+  on stdin; not on `ingest`) works on every stage command, for every
+  document in the run: the new files, the intake, or the documents named
+  by ID. Only the
   values you don't give are classified, and with every value given there
   is no model call and no review. Missing values are never prompted for:
   the model proposes them and you confirm or update them at review. `-c

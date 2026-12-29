@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from textwrap import fill
 
 import yaml
 try:
@@ -316,19 +317,33 @@ def files(count: int) -> str:
 
 class IngestCommand(Filez4EvaCommand):
     """Move a file, or the files in a directory, into the intake under a
-    time-stamped name, with an X.yml sidecar"""
+    time-stamped name, with an X.yml sidecar, then take the new documents
+    on through transcribe, classify, review and stow (or --through STAGE),
+    as `filez4eva transcribe` would with their IDs (see runner)"""
 
     name = 'ingest'
-    summary = 'move files into the intake, each with an X.yml sidecar'
+    summary = 'move files into the intake, then file them'
     description = """
         Move a file, or the non-hidden files at the top level of a
         directory, into the intake under a time-stamped name, and write an
         X.yml sidecar next to each one recording when it was ingested, its
         original name, its creation time (where the OS provides one) and
         modified time, and any source metadata (--meta flags and a YAML
-        mapping on stdin). Prints each new path, with an Ingesting FILE
-        line on stderr before each file is moved. The intake is set with the
-        `intake:` configuration key (default ~/.filez4eva/intake)."""
+        mapping on stdin). An Ingesting FILE line goes to stderr before
+        each file is moved. The intake is set with the `intake:`
+        configuration key (default ~/.filez4eva/intake).
+
+        Everything forward: the new documents are then transcribed in one
+        batch, and taken one at a time through classify, review and stow,
+        as `filez4eva transcribe ID ...` would, and each destination is
+        printed. --through STAGE stops each document after STAGE:
+        `filez4eva ingest --through ingest PATH` just ingests (printing
+        each new path), and `filez4eva ingest --through classify -c NAME
+        ~/Scans` is the unattended batch, ready for `filez4eva review`.
+        The later stages' options apply as for the stage commands, e.g.
+        `filez4eva ingest --manual -c accounts ~/Desktop/bill.pdf`, except
+        that stdin stays the source metadata: a given-data record on stdin
+        works only on the stage commands, after ingest."""
 
     # KEY=VALUE strings from repeated --meta flags
     meta: list = None
@@ -337,13 +352,31 @@ class IngestCommand(Filez4EvaCommand):
     # that `filez4eva ingest --help` works)
     path: str = None
 
+    # --through STAGE (None for stow) and the later stages' options, as on
+    # the stage commands
+    through: str = None
+    cabinet: str = None
+    date: str = None
+    field: list = None
+    manual: bool = False
+
+    # The stage command that takes the new documents on after ingest, set
+    # by handle_vals; None with --through ingest
+    runner = None
+
     @classmethod
     def add_args(cls, parser: WizParser):
         super().add_args(parser)
+        # Imported here: the stage module imports this one
+        from filez4eva.stage import HELP_WIDTH, add_forward_args, forward_help
+        parser.description += '\n\n' + '\n\n'.join(
+            fill(text, HELP_WIDTH)
+            for text in forward_help(manual_ok=True, stdin=False))
         parser.add_argument('--meta', '-m', action='append',
                             metavar='KEY=VALUE',
                             help='source metadata to record in X.yml '
                             '(repeatable)')
+        add_forward_args(parser, cls.name, manual_ok=True)
         parser.add_argument('path', nargs='?',
                             help='a file, or a directory (top level only)')
 
@@ -352,11 +385,33 @@ class IngestCommand(Filez4EvaCommand):
         if not self.path:
             raise Filez4EvaError(
                 "ingest needs a path: a file, or a directory")
+        # Imported here: the stage module imports this one
+        from filez4eva.stage import check_through
+        check_through(self.name, self.through or 'stow', self.manual)
         # Check the intake setting before any file is touched
         intake_path(self.app.config)
         # Flags win over stdin. Stdin is read once, for every file.
         self.source = self.stdin_mapping()
         self.source.update(parse_meta(self.meta))
+        if self.through != self.name:
+            self.runner = self.make_runner()
+
+    def make_runner(self):
+        """The stage command that takes the new documents on (a transcribe
+        run on their IDs, named ingest for its messages), with this run's
+        --through and given data (never stdin, which is the source
+        metadata), its configuration and given data checked before any
+        file is touched"""
+        # Imported here: the transcribe command imports this module
+        from filez4eva.command.transcribe_command import TranscribeCommand
+        runner = TranscribeCommand(
+            self.app, through=self.through, cabinet=self.cabinet,
+            date=self.date, field=self.field, manual=self.manual)
+        runner.name = self.name
+        runner.use_stdin = False
+        runner.handle_vals()
+        runner.prepare()
+        return runner
 
     @staticmethod
     def candidates(path: Path, intake: Path) -> tuple:
@@ -367,6 +422,21 @@ class IngestCommand(Filez4EvaCommand):
         a new document. The list is taken before anything moves."""
         ingested, new = top_level_documents(path, intake)
         return new, len(ingested)
+
+    def forward(self, done: list, failed: int, total: int,
+                skipped: int = 0) -> str:
+        """Take the new documents on through the later stages (see
+        runner), with the counts of ingest first in the status and its
+        failures counted with the run's. Return the run's lines."""
+        runner = self.runner
+        runner.documents = done
+        runner.leading = {'Ingested': len(done), 'Already ingested': skipped}
+        runner.prior_failed = failed
+        runner.prior_total = total
+        try:
+            return runner.run()
+        finally:
+            self.status = runner.status
 
     @Filez4EvaCommand.wrap
     def execute(self):
@@ -381,6 +451,8 @@ class IngestCommand(Filez4EvaCommand):
                 return None
             self.app.ui.send(f"Ingesting {path}", Emphasis.INFO)
             target = ingest_file(path, intake, self.source)
+            if self.runner is not None:
+                return self.forward([str(target)], 0, 1)
             self.status = 'Ingested'
             return str(target)
         todo, skipped = self.candidates(path, intake)
@@ -394,6 +466,8 @@ class IngestCommand(Filez4EvaCommand):
                 failed += 1
                 self.app.ui.send(f"Failed to ingest {file}: {error}",
                                  Emphasis.ERROR)
+        if self.runner is not None and done:
+            return self.forward(done, failed, len(todo), skipped)
         if failed:
             if done:
                 print('\n'.join(done))

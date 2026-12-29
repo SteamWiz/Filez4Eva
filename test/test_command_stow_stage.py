@@ -330,30 +330,19 @@ class TestStowing(StowTestCase):
                          '20261002-receipt.pdf.md').is_file())
         self.assertFalse(Path(f'{self.stowed}.md').exists())
 
-    def test_only_needs_every_earlier_stage(self):
-        self.make_document(transcript=None, classify=None)
-        _, command, _, _, t = self.run_command(only=True)
-        t.assert_not_called()
-        self.assertEqual(command.status, 'Skipped 1 file (not transcribed)')
-
     def test_reviewed_document_needs_no_transcript(self):
         # #100: e.g. reviewed with --manual; stowed with no transcript,
-        # under --only or not, and never transcribed
-        for only in (True, False):
-            with self.subTest(only=only):
-                document = self.make_document(transcript=None, classify=None,
-                                              review=REVIEW)
-                _, command, _, e, t = self.run_command(
-                    only=only, transcribe=AssertionError,
-                    extract=AssertionError)
-                t.assert_not_called()
-                e.assert_not_called()
-                self.assertEqual(command.status, 'Stowed 1 file')
-                self.assertTrue(self.stowed.is_file())
-                self.assertFalse(Path(f'{self.stowed}.md').exists())
-                self.assertFalse(document.exists())
-                self.stowed.unlink()
-                (self.archive / f'{STAMP}.pdf.yml').unlink()
+        # and never transcribed
+        document = self.make_document(transcript=None, classify=None,
+                                      review=REVIEW)
+        _, command, _, e, t = self.run_command(
+            transcribe=AssertionError, extract=AssertionError)
+        t.assert_not_called()
+        e.assert_not_called()
+        self.assertEqual(command.status, 'Stowed 1 file')
+        self.assertTrue(self.stowed.is_file())
+        self.assertFalse(Path(f'{self.stowed}.md').exists())
+        self.assertFalse(document.exists())
 
     def test_stowing_a_reviewed_document_leaves_counts_alone(self):
         # #75: values are counted when the record is reviewed, not here
@@ -494,23 +483,6 @@ class TestStowing(StowTestCase):
                 self.assertIn(message, self.err)
                 self.assertTrue(document.is_file())
                 self.assertNotIn('stow', self.results(document))
-
-
-class TestStowOnly(StowTestCase):
-    """AC 3: --only stows only reviewed documents"""
-
-    def test_only_skips_unreviewed(self):
-        reviewed = self.make_document(review=REVIEW)
-        unreviewed = self.make_document(f'{SECOND}.pdf')
-        out, command, gt, e, t = self.run_command(only=True)
-        gt.assert_not_called()
-        e.assert_not_called()
-        self.assertEqual(out, str(self.stowed))
-        self.assertFalse(reviewed.exists())
-        self.assertTrue(unreviewed.is_file())
-        self.assertIn(f'Skipped {unreviewed}: not reviewed yet', self.err)
-        self.assertEqual(command.status,
-                         'Stowed 1 file | Skipped 1 file (not reviewed)')
 
 
 class TestStowErrors(StowTestCase):
@@ -657,32 +629,17 @@ class TestStowOrder(StowTestCase):
                          'Transcribed 1 file | Classified 2 files | '
                          'Reviewed 3 files | Stowed 4 files')
 
-    def test_only_transcribes_nothing(self):
-        reviewed = self.make_document(review=REVIEW)
-        untranscribed = self.make_document(f'{SECOND}.pdf', classify=None,
-                                           transcript=None)
-        out, command, gt, e, t = self.run_command(only=True)
-        t.assert_not_called()
-        e.assert_not_called()
-        gt.assert_not_called()
-        self.assertEqual(out, str(self.stowed))
-        self.assertFalse(reviewed.exists())
-        self.assertEqual(list(self.results(untranscribed)), ['ingest'])
-        self.assertEqual(command.status,
-                         'Stowed 1 file | Skipped 1 file (not transcribed)')
-
-    def test_review_ingested_then_stow_only(self):
+    def test_review_ingested_then_stow_it(self):
         first = self.make_document()
         second = self.make_document(f'{SECOND}.pdf')
         self.command_class = ReviewCommand
         self.run_command(keys='c', answers=ANSWERS, path=[first.name])
         self.command_class = StowCommand
-        out, command, gt, _, _ = self.run_command(only=True)
+        out, command, gt, _, _ = self.run_command(path=[first.name])
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed))
         self.assertTrue(second.is_file())
-        self.assertEqual(command.status,
-                         'Stowed 1 file | Skipped 1 file (not reviewed)')
+        self.assertEqual(command.status, 'Stowed 1 file')
 
     def test_transcription_failure_drops_the_document(self):
         self.make('a.pdf')
@@ -707,7 +664,7 @@ class TestStowOrder(StowTestCase):
         Path(f'{bad}.yml').write_text('- a list')
         self.make_document(f'{SECOND}.pdf', review=REVIEW)
         with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
-            self.run_command(only=True)
+            self.run_command()
         self.assertIn(f'Failed to stow {bad}', self.err)
         self.assertTrue((self.archive / f'{SECOND}.pdf.yml').is_file())
 
@@ -881,41 +838,20 @@ class TestStowInput(StowInputTestCase):
         self.assertEqual(command.status,
                          'Transcribed 1 file | Given 1 file | Stowed 1 file')
 
-    def test_only_still_needs_transcript(self):
-        document = self.make_document(classify=None, transcript=None)
-        _, command, _, _, t = self.run_command(
-            path=[document.name], only=True, **FLAGS)
-        t.assert_not_called()
-        self.assertTrue(document.is_file())
-        self.assertEqual(command.status,
-                         'Skipped 1 file (not transcribed)')
-
-    def test_only_with_complete_data_stows(self):
+    def test_complete_data_stows(self):
         document = self.make_document(classify=None)
         out, command, gt, e, _ = self.run_command(
-            path=[document.name], only=True, **FLAGS)
+            path=[document.name], **FLAGS)
         e.assert_not_called()
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(command.status, 'Given 1 file | Stowed 1 file')
 
-    def test_only_with_partial_data_skips(self):
+    def test_complete_data_and_several_cabinets(self):
         document = self.make_document(classify=None)
-        _, command, _, e, _ = self.run_command(
-            path=[document.name], only=True, date='20261002')
-        e.assert_not_called()
-        self.assertEqual(command.status, 'Skipped 1 file (not classified)')
-        self.assertNotIn('given', self.results(document))
-
-    def test_only_with_complete_data_and_several_cabinets(self):
-        document = self.make_document(classify=None)
-        vals = dict(path=[document.name], only=True,
+        vals = dict(path=[document.name],
                     config=self.memories_cabinets(), date='20261002',
                     field=['event=grandma-bday', 'part=cake'])
-        # The cabinet isn't known without asking, so --only skips it
-        _, command, gt, _, _ = self.run_command(**vals)
-        gt.assert_not_called()
-        self.assertEqual(command.status, 'Skipped 1 file (not classified)')
         out, command, gt, e, _ = self.run_command(cabinet='memories', **vals)
         gt.assert_not_called()
         e.assert_not_called()
@@ -933,10 +869,8 @@ class TestStowInput(StowInputTestCase):
 
     def test_equal_values_on_a_classified_document(self):
         """Every value given, equal to the classified ones: no menu, the
-        record is saved as given (also under --only, and with no path)"""
-        for vals in [{'ingested': [f'{STAMP}.pdf']},
-                     {'ingested': [f'{STAMP}.pdf'], 'only': True},
-                     {'only': True}]:
+        record is saved as given (named, or with no IDs)"""
+        for vals in [{'path': [f'{STAMP}.pdf']}, {}]:
             with self.subTest(**vals):
                 document = self.make_document()
                 out, command, gt, e, _ = self.run_command(**vals, **FLAGS)
@@ -984,15 +918,15 @@ class TestStowInput(StowInputTestCase):
 
     def test_rerun_after_failed_stow(self):
         """A failed stow with complete data leaves the document reviewed
-        (the record from the given data), so a later stow, even with
-        --only, stows it without prompts"""
+        (the record from the given data), so a later stow stows it
+        without prompts"""
         source = self.make('Scan 1.PDF')
         self.stowed.parent.mkdir(parents=True)
         self.stowed.write_text('already here')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
             self.run_command(new=source, **FLAGS)
         self.stowed.unlink()
-        out, command, gt, e, t = self.run_command(only=True)
+        out, command, gt, e, t = self.run_command()
         t.assert_not_called()
         e.assert_not_called()
         gt.assert_not_called()
@@ -1688,23 +1622,18 @@ class TestStowManual(StowTestCase):
         self.assertEqual(stowed.read_bytes(), b'PK\x03\x04\x00\xff\x00')
 
     def test_review_manual_then_stow(self):
-        # AC 2: a later stow (--only or not) stows with no prompt and no AI
-        for only in (True, False):
-            with self.subTest(only=only):
-                source = self.make('bill.pdf')
-                self.command_class = ReviewCommand
-                try:
-                    self.run_manual(new=source, keys='c', answers=ANSWERS)
-                finally:
-                    self.command_class = StowCommand
-                out, command, gt, e, t = self.run_command(
-                    only=only, transcribe=AssertionError,
-                    extract=AssertionError)
-                gt.assert_not_called()
-                self.assertEqual(out, str(self.stowed))
-                self.assertEqual(command.status, 'Stowed 1 file')
-                self.stowed.unlink()
-                shutil.rmtree(self.archive)
+        # AC 2: a later stow stows with no prompt and no AI
+        source = self.make('bill.pdf')
+        self.command_class = ReviewCommand
+        try:
+            self.run_manual(new=source, keys='c', answers=ANSWERS)
+        finally:
+            self.command_class = StowCommand
+        out, command, gt, e, t = self.run_command(
+            transcribe=AssertionError, extract=AssertionError)
+        gt.assert_not_called()
+        self.assertEqual(out, str(self.stowed))
+        self.assertEqual(command.status, 'Stowed 1 file')
 
     def test_complete_given_data(self):
         source = self.make('bill.pdf')
@@ -1726,7 +1655,7 @@ class TestStowManual(StowTestCase):
 
 class TestStowAfterReviewAgain(StowTestCase):
     """#102: a document that failed to stow because its destination exists
-    is unstuck with review --again"""
+    is unstuck with review ID (it was review --again ID)"""
 
     def test_review_again_then_stow(self):
         # AC 3
@@ -1745,7 +1674,7 @@ class TestStowAfterReviewAgain(StowTestCase):
                          'Nothing to review (1 file already reviewed)')
         _, command, _, e, _ = self.run_command(
             keys='u', answers=['20261002', 'amazon', 'receipt-2'],
-            again=document.name)
+            path=document.name)
         e.assert_not_called()
         self.assertEqual(command.status, 'Reviewed 1 file')
         self.command_class = StowCommand
@@ -1939,13 +1868,3 @@ class TestStowUnsupportedFileType(StowTestCase):
         self.assertNotIn("Can't transcribe", self.err)
         self.assertEqual(list(self.results(self.intake / f'{STAMP}.pdf')),
                          ['ingest'])
-
-    def test_only_skips_it_as_before(self):
-        # --only transcribes nothing, so the document still lacks it
-        document = self.intake / f'{STAMP}.docx'
-        document.write_bytes(self.DOCX)
-        write_sidecar(document, {'results': {'ingest': {'at': AT}}})
-        _, command, gt, _, _ = self.run_command(only=True)
-        gt.assert_not_called()
-        self.assertEqual(command.status,
-                         'Skipped 1 file (not transcribed)')

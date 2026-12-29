@@ -153,6 +153,8 @@ class ClassifyTestCase(WizLibTestCase):
             # New files go through ingest first, then the stage command
             # names them
             path = new_documents(new, self.intake)
+        # Just this stage, unless a test says otherwise
+        vals.setdefault('through', 'classify')
         command = ClassifyCommand(app, documents=documents(path), **vals)
         effect = {'side_effect': extract} if extract \
             else {'return_value': result}
@@ -195,6 +197,7 @@ class ClassifyTestCase(WizLibTestCase):
             cf.flush()
             try:
                 Filez4EvaApp.start('--config', cf.name, 'classify',
+                                   '--through', 'classify',
                                    *[str(a) for a in args])
             except SystemExit as exit:
                 code = exit.code
@@ -644,8 +647,8 @@ class TestClassifyAlreadyDone(ClassifyTestCase):
         _, command, _, e, t = self.run_command()
         e.assert_called_once()
         t.assert_not_called()
-        self.assertEqual(command.status,
-                         'Classified 1 file | Already classified 1 file')
+        # #117: the classified document is left alone, not counted
+        self.assertEqual(command.status, 'Classified 1 file')
 
     def test_force_is_not_an_option(self):
         source = self.make('a.pdf')
@@ -655,42 +658,6 @@ class TestClassifyAlreadyDone(ClassifyTestCase):
         self.assertRegex(err, 'unrecognized arguments: .*--force')
         e.assert_not_called()
         self.assertTrue(source.exists())
-
-
-class TestClassifyOnly(ClassifyTestCase):
-    """AC 6: --only"""
-
-    def test_only_skips_documents_not_transcribed(self):
-        document = self.make_document(transcript=None)
-        out, command, err, e, t = self.run_command(only=True)
-        e.assert_not_called()
-        t.assert_not_called()
-        self.assertEqual(out, '')
-        self.assertIn(f'Skipped {document}: not transcribed yet', err)
-        self.assertEqual(command.status, 'Skipped 1 file (not transcribed)')
-        self.assertEqual(list(read_sidecar(document)['results']),
-                         ['ingest'])
-
-    def test_only_classifies_transcribed_documents(self):
-        done = self.make_document()
-        self.make_document('20261025-140307-099.pdf', transcript=None)
-        stray = self.make('stray.pdf', where=self.intake)
-        out, command, _, e, t = self.run_command(only=True)
-        t.assert_not_called()
-        e.assert_called_once()
-        self.assertEqual(out, str(done))
-        self.assertTrue(stray.exists())
-        self.assertEqual(command.status,
-                         'Classified 1 file | Skipped 1 file (not '
-                         'transcribed)')
-
-    def test_only_from_app(self):
-        self.make_document(transcript=None)
-        out, err, code, e = self.run_app(self.config_text(), '--only')
-        e.assert_not_called()
-        self.assertEqual(code, 0)
-        self.assertEqual(out, '')
-        self.assertIn('Skipped 1 file (not transcribed)', err)
 
 
 class TestClassifyFailures(ClassifyTestCase):
@@ -936,8 +903,7 @@ class TestClassifyCabinets(ClassifyTestCase):
             config=self.two_cabinets(), answers=['accounts'])
         e.assert_called_once()
         self.assertEqual(out, str(first))
-        self.assertEqual(command.status,
-                         'Classified 1 file | Already classified 1 file')
+        self.assertEqual(command.status, 'Classified 1 file')
 
     def test_saved_cabinet_is_used_without_asking(self):
         # Saved by an earlier run that failed to classify
@@ -1002,7 +968,8 @@ class TestClassifyCabinets(ClassifyTestCase):
                 self.patchout() as o, self.patcherr() as err, \
                 self.assertRaisesRegex(Filez4EvaError,
                                        '1 of 2 files failed to classify'):
-            ClassifyCommand(app, cabinet='memories').execute()
+            ClassifyCommand(app, cabinet='memories',
+                            through='classify').execute()
         e.assert_called_once()
         err.seek(0)
         self.assertIn(f'Failed to classify {first}: Cabinet memories given, '
@@ -1022,13 +989,14 @@ class TestClassifyCabinets(ClassifyTestCase):
         write_sidecar(document, data)
         with patch(EXTRACT) as e, \
                 self.assertRaisesRegex(Filez4EvaError, '1 of 1 file'):
-            self.run_command(config=self.two_cabinets(), cabinet='memories')
+            self.run_command(document.name, config=self.two_cabinets(),
+                             cabinet='memories')
         e.assert_not_called()
-        # The same cabinet is fine
-        _, command, _, e, _ = self.run_command(config=self.two_cabinets(),
-                                               cabinet='accounts')
-        e.assert_not_called()
-        self.assertEqual(command.status, 'Already classified 1 file')
+        # The same cabinet is fine: classified again (#117)
+        _, command, _, e, _ = self.run_command(
+            document.name, config=self.two_cabinets(), cabinet='accounts')
+        e.assert_called_once()
+        self.assertEqual(command.status, 'Classified 1 file')
 
     def test_old_shape_cabinet_counts_as_saved(self):
         document = self.make_document()
@@ -1037,7 +1005,8 @@ class TestClassifyCabinets(ClassifyTestCase):
                                        'data': {}}
         write_sidecar(document, data)
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file'):
-            self.run_command(config=self.two_cabinets(), cabinet='accounts')
+            self.run_command(document.name, config=self.two_cabinets(),
+                             cabinet='accounts')
 
     def test_cabinet_from_config_file_and_flag(self):
         document = self.make_document()
@@ -1382,11 +1351,13 @@ class TestClassifyGivenData(ClassifyTestCase):
     def test_value_for_an_already_classified_document(self):
         document = self.make_document()
         self.run_command()
-        _, command, _, e, _ = self.run_command(date='20261002')
-        e.assert_not_called()
-        self.assertEqual(command.status, 'Already classified 1 file')
+        # Equal values are fine: classified again (#117)
+        _, command, _, e, _ = self.run_command(document.name,
+                                               date='20261002')
+        e.assert_called_once()
+        self.assertEqual(command.status, 'Classified 1 file')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(date='20240213')
+            self.run_command(document.name, date='20240213')
         self.assertIn(f'Date 20240213 given, but {document.name} is already '
                       'classified with date 20261002', self.err)
         result_without_date = result(date='DROP')

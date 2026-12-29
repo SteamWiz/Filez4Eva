@@ -67,15 +67,15 @@ first of these that applies wins:
 The cabinet is saved as `results.given` before the model is asked, so later
 commands use it without asking: `review` and `stow` don't prompt for the
 cabinet of a classified document (unless you choose redo at review). So with several cabinets and no `-c`,
-`classify` prompts for each document; to run it unattended, give
-`filez4eva classify -c NAME`.
+classify prompts for each document; to run it unattended, give the cabinet,
+e.g. `filez4eva ingest --through classify -c NAME ~/Scans`.
 
 - An unknown `--cabinet` name is an error before any file is touched.
 - A `--cabinet` that differs from the cabinet already saved for a document
   fails that document, with an error such as
   `Cabinet memories given, but 20261025-140307-042.pdf already has cabinet accounts`;
   the run carries on with the others. For example,
-  `filez4eva classify -c accounts` followed by
+  `filez4eva classify --through classify -c accounts` followed by
   `filez4eva stow -c memories` fails every document classified. The
   same cabinet is fine.
 - A `cabinet` key in a record on stdin (see [Given data](given-data.md))
