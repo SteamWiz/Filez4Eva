@@ -35,7 +35,8 @@ documents names them by ID. See
   document.
 - **`unstow` takes IDs, or `--stowed PATH`, several at once.**
   `filez4eva unstow PATH` is now `filez4eva unstow --stowed PATH` (or
-  `filez4eva unstow ID`). `--stowed` takes one or more paths, so a shell
+  `filez4eva unstow ID`); the old form, with a path outside the intake,
+  is an error that suggests it. `--stowed` takes one or more paths, so a shell
   glob works (`--stowed ~/Filed/2026/amazon/*.pdf`), and IDs and
   `--stowed` can be combined. It is all or nothing for the whole run: if
   any document named can't be unstowed, nothing changes for any of them.

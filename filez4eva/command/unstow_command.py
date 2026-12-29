@@ -2,6 +2,7 @@
 before they were stowed (reviewed, with the review saved), so they can be
 reviewed again and stowed with the right values."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from filez4eva.command.ingest_command import (
     write_sidecar)
 from filez4eva.command.stow_command import confirmed
 from filez4eva.command.transcribe_command import is_raw, transcript_path
-from filez4eva.documents import Documents, document_id
+from filez4eva.documents import Documents, NotIngested, document_id
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import forget_values, read_store, save_store, \
     values_path
@@ -256,7 +257,19 @@ class UnstowCommand(Filez4EvaCommand):
         stowed = self.stowed_documents(archive)
         by_sidecar = {document.sidecar.name: document for document in stowed}
         chosen = []
-        for document in Documents(intake).find_all(self.documents or []):
+        try:
+            named = Documents(intake).find_all(self.documents or [])
+        except NotIngested as error:
+            if error.in_intake:
+                raise
+            # A file outside the intake is most likely where a document
+            # was stowed (unstow PATH before version 7): ingesting it would
+            # orphan its archived sidecar
+            raise Filez4EvaError(
+                f"{error.arg} is not a document ID; to unstow the document "
+                f"stowed there: filez4eva unstow --stowed {error.path}") \
+                from error
+        for document in named:
             if not document.stowed:
                 raise Filez4EvaError(
                     f"{document.id} is not stowed: it is in the intake as "
@@ -410,11 +423,9 @@ class UnstowCommand(Filez4EvaCommand):
     @Filez4EvaCommand.wrap
     def execute(self):
         intake = intake_path(self.app.config)
-        if not (intake / ARCHIVE).is_dir():
-            # Nothing is stowed: the lookup fails, before the lock (the
-            # intake may not exist)
-            self.select(intake)
-        with intake_lock(intake):
+        # The lock is on the intake directory; with no intake nothing is
+        # stowed, so select raises the lookup error without it
+        with intake_lock(intake) if intake.is_dir() else nullcontext():
             documents = self.select(intake)
             plans, stores = self.plan(documents, intake)
             self.unstow(plans, stores)

@@ -570,11 +570,39 @@ class TestUnstowSeveral(UnstowTestCase):
         self.assert_unchanged('No sidecar .* records .*nope.pdf as stowed',
                               STAMP, stowed=[self.target / 'nope.pdf'])
 
-    def test_new_file_is_an_error(self):
-        self.stow_new()
+    def test_file_outside_the_intake_points_to_stowed(self):
+        # unstow PATH (before IDs) points to --stowed, not to ingest, which
+        # would orphan the archived sidecar
         source = self.make('bill.pdf')
+        stowed = self.stow_new()
+        for path in (source, stowed):
+            self.assert_unchanged(
+                f'{path} is not a document ID; to unstow the document '
+                f'stowed there: filez4eva unstow --stowed {path}$',
+                STAMP, str(path))
+
+    def test_file_outside_the_intake_by_name_points_to_stowed(self):
+        stowed = self.stow_new()
+        cwd = os.getcwd()
+        os.chdir(stowed.parent)
+        try:
+            self.assert_unchanged(
+                f'filez4eva unstow --stowed {stowed.name}$', stowed.name)
+        finally:
+            os.chdir(cwd)
+
+    def test_new_file_in_the_intake_points_to_ingest(self):
+        self.stow_new()
+        source = self.make('bill.pdf', where=self.intake)
         self.assert_unchanged(f'filez4eva ingest {source}', STAMP,
                               str(source))
+
+    def test_stowed_hint_works(self):
+        stowed = self.stow_new()
+        with self.assertRaisesRegex(Filez4EvaError, '--stowed'):
+            self.unstow(stowed)
+        out, _ = self.unstow(stowed=[stowed])
+        self.assertEqual(out, NAME)
 
     def test_ambiguous_id_is_an_error(self):
         self.stow_new()

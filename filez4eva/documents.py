@@ -68,6 +68,23 @@ def same_dir(path: Path, directory: Path) -> bool:
         return False
 
 
+class NotIngested(Filez4EvaError):
+    """An argument that is an existing file but not an ingested document.
+    The message suggests ingesting it; a command can catch it to suggest
+    something else (unstow suggests --stowed for a file outside the
+    intake)."""
+
+    def __init__(self, arg: str, path: Path, in_intake: bool):
+        # The argument as given, the file it names, and whether that file
+        # is directly in the intake or its archive
+        self.arg = arg
+        self.path = path
+        self.in_intake = in_intake
+        super().__init__(
+            f"{arg} is not an ingested document; new files go through "
+            f"ingest first: filez4eva ingest {path}")
+
+
 class Documents:
     """The documents in an intake and its archive, listed once (on first
     use) for every lookup of a run, so every argument is looked up before
@@ -129,9 +146,9 @@ class Documents:
         if matches:
             return matches[0]
         if existing.exists() or existing.is_symlink():
-            raise Filez4EvaError(
-                f"{arg} is not an ingested document; new files go through "
-                f"ingest first: filez4eva ingest {existing}")
+            raise NotIngested(arg, existing, same_dir(
+                existing.absolute(), self.intake) or same_dir(
+                    existing.absolute(), self.archive))
         raise Filez4EvaError(
             f"{arg}: no such document in the intake {self.intake} or its "
             f"archive {self.archive}")
