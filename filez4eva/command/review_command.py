@@ -13,12 +13,12 @@ from filez4eva.command.classify_command import ClassifyCommand
 from filez4eva.command.ingest_command import sidecar_path, write_sidecar
 from filez4eva.command.transcribe_command import (
     TranscribeCommand, transcript_path)
+from filez4eva.documents import document_id
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import Field, normalize_value
 from filez4eva.stage import (
     CLASSIFY, GIVEN, HELP_WIDTH, NotDone, StageCommand, StopRun,
-    find_ingested, given_values, load_sidecar, record_result, saved_cabinet,
-    stage_line)
+    given_values, load_sidecar, record_result, saved_cabinet, stage_line)
 from filez4eva.stow import Stower, remember_values, valid_date
 
 
@@ -45,12 +45,12 @@ def proposal(results: dict) -> dict:
 
 
 class ReviewCommand(StageCommand):
-    """Show the proposed record of new files (ingesting them first), the
-    documents already in the intake, or the ones named with --ingested, to
-    confirm as it is, update, or redo with another cabinet, transcribing
-    and classifying them first if needed (choosing each one's cabinet
-    before it is classified). Records results.review (the saved cabinet and
-    data) in each document's X.yml. Never stows."""
+    """Show the proposed record of the documents in the intake, or the
+    ones named by ID, to confirm as it is, update, or redo with another
+    cabinet, transcribing and classifying them first if needed (choosing
+    each one's cabinet before it is classified). Records results.review
+    (the saved cabinet and data) in each document's X.yml. Never
+    stows."""
 
     name = 'review'
     summary = 'confirm, update or redo the proposed records'
@@ -78,7 +78,7 @@ class ReviewCommand(StageCommand):
         (e.g. .docx) is reviewed the same way without --manual: it is
         neither transcribed nor classified, and has no transcript.
 
-        With --again NAME, the saved review of that one document in the
+        With --again ID, the saved review of that one document in the
         intake is re-opened (see Again below)."""
     stage = 'review'
     done = 'Reviewed'
@@ -98,7 +98,7 @@ class ReviewCommand(StageCommand):
     # default text, so the default ('No') must be listed first.
     DELETE_CHOOSER = Chooser('Delete?', 'No', {'N': 'No', 'Y': 'Yes'})
 
-    # --again NAME: the document in the intake whose saved review is
+    # --again ID: the document in the intake whose saved review is
     # re-opened
     again: str = None
 
@@ -110,18 +110,18 @@ class ReviewCommand(StageCommand):
     def add_args(cls, parser):
         super().add_args(parser)
         parser.description += '\n\n' + fill(
-            "Again: with --again NAME, the review already saved for that "
+            "Again: with --again ID, the review already saved for that "
             "document in the intake (e.g. one that failed to stow because "
             "its destination exists) is re-opened: it is shown as for a "
             "document not reviewed yet (transcribed and classified first if "
             "it never was, unless --manual), with the same menu. The "
             "confirmed or updated record replaces the saved review; until "
-            "then (quit, skip, or Ctrl-C) the old one stays. Not with a "
-            "path, --ingested, --only or given data.", HELP_WIDTH)
+            "then (quit, skip, or Ctrl-C) the old one stays. Not with other "
+            "IDs, --only or given data.", HELP_WIDTH)
         parser.add_argument(
-            '--again', metavar='NAME',
+            '--again', metavar='ID',
             help="re-open the saved review of this document in the intake "
-            "(its file name there, or a path to it), e.g. to change the "
+            "(any form of ID, as for the documents), e.g. to change the "
             "values of one that failed to stow; the old review is kept "
             "until the new one is saved")
 
@@ -129,8 +129,7 @@ class ReviewCommand(StageCommand):
         super().handle_vals()
         if self.again is None:
             return
-        for clash, label in [(self.path, 'a path (new files)'),
-                             (self.ingested, '--ingested'),
+        for clash, label in [(self.documents, 'other IDs'),
                              (self.only, '--only')]:
             if clash:
                 raise Filez4EvaError(
@@ -153,12 +152,15 @@ class ReviewCommand(StageCommand):
         saved review."""
         if self.again is None:
             return super().select(intake)
-        document = find_ingested(self.again, intake, '--again')
+        try:
+            document = self.named(intake, [self.again])[0]
+        except Filez4EvaError as error:
+            raise Filez4EvaError(f"--again {error}") from error
         if load_sidecar(document)['results'].get('review') is None:
+            ident = document_id(document.name)
             raise Filez4EvaError(
-                f"--again {self.again}: {document.name} has no saved review "
-                f"to re-open (filez4eva review --ingested {document.name} "
-                "reviews it)")
+                f"--again {self.again}: {ident} has no saved review to "
+                f"re-open (filez4eva review {ident} reviews it)")
         self.reopened = document
         return [document], None
 

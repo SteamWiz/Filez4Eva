@@ -42,8 +42,8 @@ def text(value):
 
 
 class StowCommand(StageCommand):
-    """Stow new files (ingesting them first), the documents already in the
-    intake, or the ones named with --ingested, into their cabinets,
+    """Stow the documents in the intake, or the ones named by ID, into
+    their cabinets,
     transcribing, classifying and reviewing them first if needed. Each
     document is stowed as soon as it is confirmed: the file and its
     transcript move to the cabinet chosen at review, results.stow is
@@ -66,21 +66,22 @@ class StowCommand(StageCommand):
         it's confirmed. Learned values are recorded when a record is
         reviewed, not when it is stowed. Prints each destination.
 
-        Main use: `filez4eva classify -c NAME ~/Scans`, then
-        `filez4eva stow`.
+        Main use: `filez4eva ingest ~/Scans`, then
+        `filez4eva classify -c NAME`, then `filez4eva stow`.
 
         Given data (--cabinet, --date, --field, or a YAML record on stdin
         with `cabinet` and the fields under `data`) applies to every
         document in the run. With the cabinet and every field given, each
         document is stowed with that record, with no model call and no
-        prompt, e.g. `dest=$(filez4eva stow -d 20240213 -f title=receipt
-        file.pdf)`. Otherwise the model fills in the other fields and the
+        prompt, e.g. `doc=$(filez4eva ingest file.pdf)`, then
+        `dest=$(filez4eva stow -d 20240213 -f title=receipt "$doc")`.
+        Otherwise the model fills in the other fields and the
         record is reviewed as usual (see Given data below).
 
         With --manual, nothing is transcribed or classified: the fields
         are typed in at prompts and confirmed at the review menu, then the
-        document is stowed, e.g. `filez4eva stow --manual -c accounts
-        ~/Desktop/bill.pdf` (see Manual below). A reviewed document needs
+        document is stowed, e.g. `filez4eva stow --manual -c accounts ID`
+        (see Manual below). A reviewed document needs
         no transcript to be stowed. A document of a type transcribe can't
         handle (e.g. .docx) is filed the same way without --manual: it is
         neither transcribed nor classified, its fields are typed in at

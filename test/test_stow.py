@@ -57,7 +57,7 @@ def start_stower(config: str, file: str, *args):
     StowCommand.add_args(parser)
     vals = parser.parse_args([file, *args])
     app = Filez4EvaApp(config=config)
-    result = execute(Stower(app, file=vals.path, cabinet=vals.cabinet,
+    result = execute(Stower(app, file=vals.documents[0], cabinet=vals.cabinet,
                             date=vals.date, field=vals.field))
     if result:
         print(result)

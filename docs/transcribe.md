@@ -1,18 +1,18 @@
 # Transcribing Files
 
-To transcribe a file to Markdown using an AI model:
+To transcribe a file to Markdown using an AI model, [ingest](ingest.md) it
+(move it into the intake and rename it), then transcribe it by its ID:
 
 ```bash
-filez4eva transcribe ~/Desktop/scan.pdf
+filez4eva ingest ~/Desktop/scan.pdf      # prints .../20261025-140307-042.pdf
+filez4eva transcribe 20261025-140307-042
 ```
 
-`transcribe` works on documents in the [intake](configuration.md#intake). A file given as
-the path is new: it is [ingested](ingest.md) first (moved into the
-intake and renamed), then transcribed. The transcript `X.md` (the full name plus `.md`)
+`transcribe` works on documents in the [intake](configuration.md#intake). The transcript `X.md` (the full name plus `.md`)
 is written in the intake next to the document `X`, its path is printed on
 stdout, and the result is recorded under `results.transcribe` in the
 document's [sidecar](sidecar.md). The status on stderr counts the
-files, e.g. `Ingested 1 file | Transcribed 1 file`. The transcript starts
+files, e.g. `Transcribed 1 file`. The transcript starts
 with a header, a fenced YAML block, then an AI disclaimer comment, a blank
 line and the Markdown:
 
@@ -75,21 +75,19 @@ documents. Transcripts written before this format aren't converted; a
 document already transcribed keeps its transcript as it is. Text documents
 are unaffected, as they aren't transcribed (see below).
 
-The path can be a file, a directory, or left out:
+Name documents by ID, or leave them out:
 
 ```bash
-filez4eva transcribe ~/Desktop/scans   # every new file in the directory
-filez4eva transcribe                   # every document in the intake
-filez4eva transcribe --ingested 20261025-140307-042.pdf
-                                       # just that document in the intake
+filez4eva transcribe                       # every document in the intake
+filez4eva transcribe 20261025-140307-042   # just that document
 ```
 
-`transcribe` works out whether the path is a file or a directory. See
-[Which documents, in what order](pipeline.md#which-documents-in-what-order): a path
-means new files only, and a path in the intake is an error; with no path,
-nothing is ingested and a file in the intake without a sidecar is left
-alone. Files are handled in name order (or the `--ingested` order), from a
-list taken before anything moves.
+See [Which documents, in what order](pipeline.md#which-documents-in-what-order):
+an ID can also be the document's name in the intake, its transcript's or
+its sidecar's, or a path to any of those; a new file is an error (ingest it
+first); with no IDs, a file in the intake without a sidecar is left alone.
+Documents are handled in name order (or the order given), from a list
+taken before anything moves.
 
 Other rules:
 
@@ -101,10 +99,8 @@ Other rules:
 - If `X.md` already exists and its `sha256` matches the file, nothing is
   sent to the model: the existing transcript is used and recorded in
   `results.transcribe`.
-- `--only` transcribes only documents that are already ingested, so with a
-  path (new files) it transcribes nothing: each file is left where it is,
-  with a note on stderr (`Skipped FILE: not ingested yet`), and counted in
-  the status as `Skipped 1 file (not ingested)`.
+- `--only` makes no difference to `transcribe`: every document is already
+  ingested.
 - Supported file types: the model transcribes PDF and images (`.pdf`,
   `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, in any case). Any other file
   whose content is UTF-8 text is a [text document](#text-documents), which
@@ -115,13 +111,14 @@ Other rules:
   they skip its transcription and classification and file it by hand (see
   [Files transcribe can't handle](recovery.md#files-transcribe-cant-handle)).
 - If a file fails (e.g. an unsupported file type, an API error, or a sidecar
-  that can't be read), the error is reported on stderr, with the file's new
-  name if it was ingested, and the run carries on with the next file. Its
+  that can't be read), the error is reported on stderr, and the run
+  carries on with the next file. Its
   sidecar gets no `results.transcribe` and any existing transcript is left
   as it was, so a later run tries it again. At the end, the transcripts
   that were written are printed and `transcribe` exits non-zero. This also
   applies to a single file.
-- A path that doesn't exist is an error.
+- An ID that matches no document is an error, before anything is
+  transcribed.
 
 See [Transcription settings](ai-settings.md#transcription-settings) for the model and API
 key.
@@ -139,7 +136,7 @@ A text document is its own transcript. `transcribe` calls no model and
 writes no `X.md`: it records `results.transcribe` with `raw: true` (see
 [The X.yml sidecar](sidecar.md)), prints the document's own path, and
 counts it in the status apart from the transcribed ones, e.g.
-`Ingested 2 files | Transcribed 1 file | Not transcribed 1 file (text)`.
+`Transcribed 1 file | Not transcribed 1 file (text)`.
 Later stages use the file the way they use a transcript: `classify` gives
 the model the file's text, whole (a Markdown file's front matter included),
 and `stow` moves the file alone, with no transcript. An `X.md` that happens

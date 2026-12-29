@@ -21,8 +21,8 @@ from filez4eva.command.transcribe_command import (
     format_transcript, read_transcript_header, split_header,
     transcribe_file, transcript_body, write_atomically)
 from filez4eva.error import Filez4EvaError
-from filez4eva.stage import find_ingested, new_files, resolve_path
-from test import plain
+
+from test import documents, ingest, plain
 
 
 TRANSCRIBE = 'filez4eva.command.transcribe_command.transcribe'
@@ -371,8 +371,7 @@ class TranscribeTestCase(WizLibTestCase):
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(filez4eva_intake=str(self.intake),
                                         **(config or {}))
-        command = TranscribeCommand(
-            app, path=None if path is None else str(path), **vals)
+        command = TranscribeCommand(app, documents=documents(path), **vals)
         with self.patchout(), self.patcherr() as e:
             result = command.execute()
             e.seek(0)
@@ -402,18 +401,17 @@ class TranscribeTestCase(WizLibTestCase):
 
 class TestTranscribeCommand(TranscribeTestCase):
 
-    def test_file_outside_intake_is_ingested_then_transcribed(self):
+    def test_ingested_file_by_id(self):
         source = self.make('Scan 1.PDF')
+        document = ingest(source, self.intake)
         with patch(TRANSCRIBE, return_value='# Hello\n\nWorld\n') as t:
-            result, command, _ = self.run_command(source)
-        document = self.intake / f'{STAMP}.pdf'
+            result, command, _ = self.run_command(STAMP)
         transcript = self.intake / f'{STAMP}.pdf.md'
-        self.assertFalse(source.exists())
+        self.assertEqual(document, self.intake / f'{STAMP}.pdf')
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
                                   api_key=None, prompt=TRANSCRIBE_PROMPT)
         self.assertEqual(result, str(transcript))
-        self.assertEqual(command.status,
-                         'Ingested 1 file | Transcribed 1 file')
+        self.assertEqual(command.status, 'Transcribed 1 file')
         self.assertEqual(self.intake_names(), [
             f'{STAMP}.pdf', f'{STAMP}.pdf.md', f'{STAMP}.pdf.yml'])
         front, rest = split_transcript(transcript.read_text())
@@ -427,26 +425,19 @@ class TestTranscribeCommand(TranscribeTestCase):
             'transcript': f'{STAMP}.pdf.md',
             'length': len('# Hello\n\nWorld')})
 
-    def test_directory_outside_intake(self):
-        self.make('b.pdf')
-        self.make('a.png')
-        self.make('.hidden')
-        self.make('inner.pdf', where=self.source / 'sub')
-        (self.source / 'link.pdf').symlink_to(self.source / 'b.pdf')
-        with patch(TRANSCRIBE, return_value='x') as t:
-            result, command, _ = self.run_command(self.source)
-        first = self.intake / f'{STAMP}.png'
-        second = self.intake / '20261025-140307-043.pdf'
-        self.assertEqual([c.args[0] for c in t.call_args_list],
-                         [first, second])
-        self.assertEqual(result.splitlines(),
-                         [f'{first}.md', f'{second}.md'])
-        self.assertEqual(command.status,
-                         'Ingested 2 files | Transcribed 2 files')
-        self.assertEqual(sorted(p.name for p in self.source.iterdir()),
-                         ['.hidden', 'link.pdf', 'sub'])
-        for document in [first, second]:
-            self.assertIn('transcribe', read_sidecar(document)['results'])
+    def test_new_file_or_directory_is_an_error(self):
+        # AC 8: new files go through ingest
+        source = self.make('bill.pdf')
+        for path in [source, self.source]:
+            with self.subTest(path=path), patch(TRANSCRIBE) as t, \
+                    self.assertRaisesRegex(
+                        Filez4EvaError,
+                        f'{path} is not an ingested document; new files go '
+                        f'through ingest first: filez4eva ingest {path}'):
+                self.run_command(path)
+            t.assert_not_called()
+        self.assertTrue(source.is_file())
+        self.assertFalse(self.intake.exists() and self.intake_names())
 
     def test_no_path_is_the_intake(self):
         document = self.make_document(f'{STAMP}.pdf')
@@ -465,17 +456,17 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(results['ingest']['original-name'], 'orig.pdf')
         self.assertEqual(results['transcribe']['length'], 4)
 
-    def test_path_in_intake_is_an_error(self):
+    def test_file_in_intake_that_is_not_a_document_is_an_error(self):
         document = self.make_document(f'{STAMP}.pdf')
         stray = self.make('stray.pdf', where=self.intake)
         sub = self.intake / 'sub'
         inner = self.make('inner.pdf', where=sub)
-        for path in [self.intake, document, stray, sub, inner,
-                     Path(f'{document}.yml')]:
+        for path in [self.intake, stray, sub, inner]:
             with self.subTest(path=path.name), patch(TRANSCRIBE) as t, \
                     self.assertRaisesRegex(Filez4EvaError,
-                                           'is in the intake .*--ingested'):
-                self.run_command(path)
+                                           'is not an ingested document; '
+                                           'new files go through ingest'):
+                self.run_command([document, path])
             t.assert_not_called()
         self.assertEqual(self.intake_names(), [
             f'{STAMP}.pdf', f'{STAMP}.pdf.yml', 'stray.pdf', 'sub'])
@@ -525,32 +516,49 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(out, '')
         self.assertEqual(err, 'Nothing to transcribe: the intake is empty\n')
 
-    def test_ingested_documents(self):
+    def test_documents_by_id_in_the_order_given(self):
         first = self.make_document(f'{STAMP}.pdf')
         second = self.make_document('20261025-140307-043.pdf')
         third = self.make_document('20261025-140307-044.pdf')
         with patch(TRANSCRIBE, return_value='x') as t:
             result, command, _ = self.run_command(
-                ingested=[third.name, str(first)])
+                ['20261025-140307-044', str(first)])
         self.assertEqual([c.args[0] for c in t.call_args_list],
                          [third, first])
         self.assertEqual(result.splitlines(), [f'{third}.md', f'{first}.md'])
         self.assertEqual(command.status, 'Transcribed 2 files')
         self.assertNotIn('transcribe', read_sidecar(second)['results'])
 
-    def test_ingested_given_twice_is_done_once(self):
+    def test_every_form_finds_the_document(self):
+        # AC 1
+        for form in [STAMP, f'{STAMP}.pdf', f'{STAMP}.pdf.md',
+                     f'{STAMP}.pdf.yml', 'intake', 'intake.md', 'intake.yml']:
+            with self.subTest(form=form):
+                document = self.make_document(f'{STAMP}.pdf')
+                if form.startswith('intake'):
+                    form = str(document) + form[len('intake'):]
+                with patch(TRANSCRIBE, return_value='x') as t:
+                    result, _, _ = self.run_command(form)
+                t.assert_called_once_with(
+                    document, model=DEFAULT_MODEL, api_key=None,
+                    prompt=TRANSCRIBE_PROMPT)
+                self.assertEqual(result, f'{document}.md')
+                for path in self.intake.iterdir():
+                    path.unlink()
+
+    def test_document_named_twice_is_done_once(self):
         document = self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE, return_value='x') as t:
             _, command, _ = self.run_command(
-                ingested=[document.name, document.name])
+                [STAMP, document.name, f'{document}.yml', STAMP])
         t.assert_called_once()
         self.assertEqual(command.status, 'Transcribed 1 file')
 
-    def test_ingested_from_app(self):
+    def test_ids_from_app(self):
         document = self.make_document(f'{STAMP}.pdf')
         self.make_document('20261025-140307-043.pdf')
         with patch(TRANSCRIBE, return_value='x') as t:
-            out, err, code = self.run_app('--ingested', document.name)
+            out, err, code = self.run_app(STAMP)
         self.assertEqual(code, 0)
         t.assert_called_once_with(document, model=DEFAULT_MODEL,
                                   api_key=None, prompt=TRANSCRIBE_PROMPT)
@@ -558,51 +566,76 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(plain(err), f'Transcribing {document.name} '
                          '(orig.pdf)\nTranscribed 1 file\n')
 
-    def test_ingested_that_is_not_a_document_is_an_error(self):
+    def test_argument_that_is_not_a_document_is_an_error(self):
+        # AC 7: nothing is transcribed, not even the good one
         document = self.make_document(f'{STAMP}.pdf')
         good = document.name
         stray = self.make('stray.pdf', where=self.intake)
-        transcript = self.make(f'{STAMP}.pdf.md', 'x', self.intake)
         outside = self.make('outside.pdf', where=self.source)
         Path(f'{outside}.yml').write_text('results: {}')
-        archive = self.intake / 'archive'
-        old = self.make('old.pdf', where=archive)
-        self.make('old.pdf.yml', 'x', archive)
         hidden = self.make('.hidden.pdf', where=self.intake)
         self.make('.hidden.pdf.yml', 'x', self.intake)
-        for name in ['missing.pdf', stray.name, str(stray),
-                     f'{good}.yml', transcript.name, str(outside),
-                     str(old), 'archive', hidden.name, '..']:
+        new = 'new files go through ingest first'
+        for name, message in [
+                ('missing.pdf', 'missing.pdf: no such document in the '
+                 'intake'),
+                ('20261025-140307', 'no such document'),
+                ('20261025-140307-04', 'no such document'),
+                (STAMP + '.png', 'no such document'),
+                (stray.name, f'{stray.name} is not an ingested document; '
+                 f'{new}: filez4eva ingest {stray}'),
+                (str(stray), new), (str(outside), new),
+                (str(self.source / f'{STAMP}.pdf'), 'no such document'),
+                ('archive', 'no such document'), (hidden.name, new)]:
             with self.subTest(name=name), patch(TRANSCRIBE) as t, \
-                    self.assertRaisesRegex(Filez4EvaError,
-                                           'not a document ingested'):
-                self.run_command(ingested=[good, name])
+                    self.assertRaisesRegex(Filez4EvaError, message):
+                self.run_command([good, name])
             t.assert_not_called()
         self.assertNotIn('transcribe', read_sidecar(document)['results'])
 
-    def test_ingested_with_path_is_an_error(self):
+    def test_stowed_document_is_an_error(self):
+        # AC 4
         document = self.make_document(f'{STAMP}.pdf')
+        archive = self.intake / 'archive'
+        sidecar = self.make('20261025-140307-043.pdf.yml', 'results: {}',
+                            archive)
+        for name in ['20261025-140307-043', '20261025-140307-043.pdf',
+                     str(archive / '20261025-140307-043.pdf'),
+                     str(sidecar)]:
+            with self.subTest(name=name), patch(TRANSCRIBE) as t, \
+                    self.assertRaisesRegex(
+                        Filez4EvaError,
+                        '20261025-140307-043 is stowed .*; `filez4eva unstow '
+                        '20261025-140307-043` takes it back out'):
+                self.run_command([STAMP, name])
+            t.assert_not_called()
+        self.assertNotIn('transcribe', read_sidecar(document)['results'])
+        self.assertEqual(sidecar.read_text(), 'results: {}')
+
+    def test_ambiguous_id_is_an_error(self):
+        # A stamp reused after its document was stowed (another extension)
+        document = self.make_document(f'{STAMP}.pdf')
+        archive = self.intake / 'archive'
+        self.make(f'{STAMP}.png.yml', 'results: {}', archive)
+        with patch(TRANSCRIBE) as t, self.assertRaisesRegex(
+                Filez4EvaError,
+                f'{STAMP} matches more than one document: {document}, '
+                f'{archive / STAMP}.png.yml'):
+            self.run_command(STAMP)
+        t.assert_not_called()
+        # The name tells them apart
+        with patch(TRANSCRIBE, return_value='x') as t:
+            self.run_command(document.name)
+        t.assert_called_once()
+
+    def test_new_file_from_app_is_an_error(self):
         source = self.make('a.pdf')
         with patch(TRANSCRIBE) as t:
-            out, err, code = self.run_app('--ingested', document.name, source)
+            out, err, code = self.run_app(source)
         t.assert_not_called()
         self.assertEqual(code, 1)
-        self.assertIn("can't be combined with a path", err)
+        self.assertIn(f'filez4eva ingest {source}', err)
         self.assertTrue(source.exists())
-        self.assertNotIn('transcribe', read_sidecar(document)['results'])
-
-    def test_path_run_leaves_intake_documents_alone(self):
-        document = self.make_document(f'{STAMP}.pdf')
-        self.make('a.pdf')
-        with patch(TRANSCRIBE, return_value='x') as t:
-            _, command, _ = self.run_command(self.source)
-        new = self.intake / '20261025-140307-043.pdf'
-        t.assert_called_once_with(new, model=DEFAULT_MODEL, api_key=None,
-                                  prompt=TRANSCRIBE_PROMPT)
-        self.assertEqual(command.status,
-                         'Ingested 1 file | Transcribed 1 file')
-        self.assertEqual(list(read_sidecar(document)['results']), ['ingest'])
-        self.assertFalse(Path(f'{document}.md').exists())
 
     def test_already_transcribed_is_skipped(self):
         document = self.make_document(f'{STAMP}.pdf', {
@@ -657,17 +690,6 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(transcribe['model'], 'claude-earlier')
         self.assertEqual(transcribe['length'], len(body))
 
-    def test_only_skips_files_not_ingested(self):
-        source = self.make('a.pdf')
-        with patch(TRANSCRIBE) as t:
-            result, command, err = self.run_command(self.source, only=True)
-        t.assert_not_called()
-        self.assertTrue(source.exists())
-        self.assertFalse(self.intake.exists() and self.intake_names())
-        self.assertEqual(result, '')
-        self.assertEqual(command.status, 'Skipped 1 file (not ingested)')
-        self.assertIn(f'Skipped {source}: not ingested yet', err)
-
     def test_only_in_intake(self):
         document = self.make_document(f'{STAMP}.pdf')
         stray = self.make('stray.pdf', where=self.intake)
@@ -680,31 +702,28 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(command.status, 'Transcribed 1 file')
 
     def test_only_from_app(self):
-        self.make('a.pdf')
-        with patch(TRANSCRIBE) as t:
-            out, err, code = self.run_app('--only', self.source)
-        t.assert_not_called()
+        document = self.make_document(f'{STAMP}.pdf')
+        with patch(TRANSCRIBE, return_value='x') as t:
+            out, err, code = self.run_app('--only', STAMP)
+        t.assert_called_once()
         self.assertEqual(code, 0)
-        self.assertEqual(out, '')
-        self.assertIn('Skipped 1 file (not ingested)', err)
+        self.assertEqual(out.strip(), f'{document}.md')
 
     def test_failure_is_reported_and_run_carries_on(self):
-        self.make('a.pdf')
-        self.make('b.png')
-        self.make('c.pdf')
+        self.make_document(f'{STAMP}.pdf')
+        failed = self.make_document('20261025-140307-043.png')
+        self.make_document('20261025-140307-044.pdf')
 
         def fake(path, **kwargs):
             if path.suffix == '.png':
                 raise APIError('unsupported')
             return 'x'
         with patch(TRANSCRIBE, side_effect=fake) as t:
-            out, err, code = self.run_app(self.source)
+            out, err, code = self.run_app()
         self.assertEqual(t.call_count, 3)
         self.assertEqual(code, 1)
-        failed = self.intake / '20261025-140307-043.png'
-        self.assertIn(f"Failed to transcribe {self.source / 'b.png'} "
-                      f"(now {failed}): Transcription failed: unsupported",
-                      err)
+        self.assertIn(f"Failed to transcribe {failed}: Transcription failed: "
+                      "unsupported", err)
         self.assertIn('1 of 3 files failed to transcribe', err)
         self.assertEqual(out.splitlines(), [
             str(self.intake / f'{STAMP}.pdf.md'),
@@ -722,28 +741,12 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(command.status, 'Transcribed 1 file')
 
     def test_single_file_failure_exits_non_zero(self):
-        source = self.make('scan.pdf')
+        self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE, side_effect=APIError('boom')):
-            out, err, code = self.run_app(source)
+            out, err, code = self.run_app(STAMP)
         self.assertEqual(code, 1)
         self.assertEqual(out, '')
         self.assertIn('boom', err)
-
-    def test_ingest_failure_is_reported(self):
-        self.make('a.pdf')
-        with patch('filez4eva.stage.ingest_file',
-                   side_effect=OSError('disk full')), \
-                patch(TRANSCRIBE) as t, \
-                self.patchout(), self.patcherr() as e, \
-                self.assertRaises(Filez4EvaError):
-            app = Filez4EvaApp()
-            app.config = ConfigHandler.fake(
-                filez4eva_intake=str(self.intake))
-            TranscribeCommand(app, path=str(self.source)).execute()
-        t.assert_not_called()
-        e.seek(0)
-        self.assertIn(f"Failed to transcribe {self.source / 'a.pdf'}: "
-                      "disk full", e.read())
 
     def test_bad_sidecar_is_a_failure_and_left_alone(self):
         for content in [': [bad', '- a list', 'results: [1]', b'\xff']:
@@ -780,22 +783,16 @@ class TestTranscribeCommand(TranscribeTestCase):
             self.run_command()
         self.assertNotIn('transcribe', read_sidecar(document)['results'])
 
-    def test_empty_directory(self):
-        result, command, _ = self.run_command(self.source)
-        self.assertEqual(result, '')
-        self.assertEqual(command.status,
-                         f'Nothing to transcribe: no files in {self.source}')
-
     def test_missing_path(self):
         with patch(TRANSCRIBE) as t, \
-                self.assertRaisesRegex(Filez4EvaError, 'must exist'):
+                self.assertRaisesRegex(Filez4EvaError, 'no such document'):
             self.run_command(self.source / 'missing.pdf')
         t.assert_not_called()
 
     def test_missing_path_from_app(self):
         out, err, code = self.run_app(self.source / 'missing.pdf')
         self.assertEqual(code, 1)
-        self.assertIn('must exist', err)
+        self.assertIn('no such document', err)
 
     def test_intake_subdirectory_is_never_touched(self):
         self.make_document(f'{STAMP}.pdf')
@@ -803,7 +800,8 @@ class TestTranscribeCommand(TranscribeTestCase):
         old = self.make('old.pdf', where=archive)
         for path in [archive, old]:
             with self.subTest(path=path.name), patch(TRANSCRIBE) as t, \
-                    self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+                    self.assertRaisesRegex(Filez4EvaError,
+                                           'not an ingested document'):
                 self.run_command(path)
             t.assert_not_called()
         self.assertEqual(sorted(p.name for p in archive.iterdir()),
@@ -816,7 +814,8 @@ class TestTranscribeCommand(TranscribeTestCase):
         link = self.source / 'link'
         link.symlink_to(archive, target_is_directory=True)
         with patch(TRANSCRIBE) as t, \
-                self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+                self.assertRaisesRegex(Filez4EvaError,
+                                       'not an ingested document'):
             self.run_command(link)
         t.assert_not_called()
         self.assertEqual(sorted(p.name for p in archive.iterdir()),
@@ -829,7 +828,8 @@ class TestTranscribeCommand(TranscribeTestCase):
         document = self.make_document(f'{STAMP}.pdf')
         (self.intake / 'archive').mkdir()
         with patch(TRANSCRIBE) as t, \
-                self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+                self.assertRaisesRegex(Filez4EvaError,
+                                       'not an ingested document'):
             self.run_command(self.intake / 'archive' / '..')
         t.assert_not_called()
         self.assertFalse(Path(f'{document}.md').exists())
@@ -839,12 +839,13 @@ class TestTranscribeCommand(TranscribeTestCase):
         link = self.source / 'link.pdf'
         link.symlink_to(document)
         with patch(TRANSCRIBE) as t, \
-                self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+                self.assertRaisesRegex(Filez4EvaError,
+                                       'not an ingested document'):
             self.run_command(link)
         t.assert_not_called()
 
     def test_force_is_not_an_option(self):
-        source = self.make('a.pdf')
+        source = self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE) as t:
             out, err, code = self.run_app('--force', source)
         self.assertEqual(code, 1)
@@ -853,15 +854,14 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertTrue(source.exists())
 
     def test_stdout_and_status_from_app(self):
-        source = self.make('scan.pdf')
+        ingest(self.make('scan.pdf'), self.intake)
         with patch(TRANSCRIBE, return_value='x'):
-            out, err, code = self.run_app(source)
+            out, err, code = self.run_app(STAMP)
         self.assertEqual(code, 0)
         # stdout has only the result path; progress goes to stderr
         self.assertEqual(out, str(self.intake / f'{STAMP}.pdf.md'))
-        self.assertEqual(plain(err), f'Ingesting {source}\n'
-                         f'Transcribing {STAMP}.pdf (scan.pdf)\n'
-                         'Ingested 1 file | Transcribed 1 file\n')
+        self.assertEqual(plain(err), f'Transcribing {STAMP}.pdf (scan.pdf)\n'
+                         'Transcribed 1 file\n')
         with patch(TRANSCRIBE) as t:
             out, err, code = self.run_app()
         t.assert_not_called()
@@ -886,85 +886,49 @@ class TestTranscribeThroughSymlink(TranscribeTestCase):
         self.intake = link / 'intake'
         os.environ['FILEZ4EVA_INTAKE'] = str(self.intake)
 
-    def test_failure_names_source_and_intake_as_given(self):
-        self.make('a.pdf')
-        self.make('b.png')
+    def test_failure_names_the_document_as_given(self):
+        self.make_document(f'{STAMP}.pdf')
+        failed = self.make_document('20261025-140307-043.png')
 
         def fake(path, **kwargs):
             if path.suffix == '.png':
                 raise APIError('unsupported')
             return 'x'
         with patch(TRANSCRIBE, side_effect=fake):
-            out, err, code = self.run_app(self.source)
+            out, err, code = self.run_app()
         self.assertEqual(code, 1)
-        failed = self.intake / '20261025-140307-043.png'
-        self.assertIn(f"Failed to transcribe {self.source / 'b.png'} "
-                      f"(now {failed}): Transcription failed: unsupported",
-                      err)
+        self.assertIn(f"Failed to transcribe {failed}: Transcription failed: "
+                      "unsupported", err)
         self.assertEqual(out.strip(), str(self.intake / f'{STAMP}.pdf.md'))
-
-    def test_skip_names_source_as_given(self):
-        source = self.make('a.pdf')
-        with patch(TRANSCRIBE) as t:
-            _, _, err = self.run_command(self.source, only=True)
-        t.assert_not_called()
-        self.assertIn(f'Skipped {source}: not ingested yet', err)
 
     def test_intake_given_as_path_through_link_is_an_error(self):
         self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE) as t, \
-                self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+                self.assertRaisesRegex(Filez4EvaError,
+                                       'not an ingested document'):
             self.run_command(self.intake)
         t.assert_not_called()
 
-    def test_ingested_names_document_as_given(self):
+    def test_path_names_document_as_given(self):
         document = self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE, return_value='x'):
-            result, _, _ = self.run_command(ingested=[str(document)])
+            result, _, _ = self.run_command(str(document))
         self.assertEqual(result, f'{document}.md')
 
-    def test_resolve_path_keeps_the_path_given(self):
-        self.intake.mkdir()
-        source = self.make('a.pdf')
-        self.assertEqual(resolve_path(str(self.source), self.intake),
-                         self.source)
-        self.assertEqual(resolve_path(str(source), self.intake), source)
-
-
-class TestStageHelpers(TranscribeTestCase):
-
-    def test_resolve_path(self):
-        self.intake.mkdir()
-        source = self.make('a.pdf')
-        self.assertEqual(resolve_path(str(source), self.intake), source)
-        stray = self.make('b.pdf', where=self.intake)
-        for path in [stray, self.intake]:
-            with self.subTest(path=path), \
-                    self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
-                resolve_path(str(path), self.intake)
-
-    def test_new_files(self):
-        self.intake.mkdir()
-        a = self.make('a.pdf')
-        self.make('a.pdf.yml')
-        self.assertEqual(new_files(self.source, self.intake),
-                         [a, self.source / 'a.pdf.yml'])
-        self.assertEqual(new_files(a, self.intake), [a])
-
-    def test_find_ingested(self):
+    def test_id_names_document_as_given(self):
         document = self.make_document(f'{STAMP}.pdf')
-        self.assertEqual(find_ingested(document.name, self.intake), document)
-        self.assertEqual(find_ingested(str(document), self.intake), document)
-        with self.assertRaisesRegex(Filez4EvaError,
-                                    'not a document ingested'):
-            find_ingested('nope.pdf', self.intake)
+        with patch(TRANSCRIBE, return_value='x') as t:
+            result, _, _ = self.run_command(STAMP)
+        t.assert_called_once_with(document, model=DEFAULT_MODEL,
+                                  api_key=None, prompt=TRANSCRIBE_PROMPT)
+        self.assertEqual(result, f'{document}.md')
 
 
 class TestTranscribeSettings(TranscribeTestCase):
 
     def setUp(self):
         super().setUp()
-        self.file = self.make('scan.pdf')
+        self.file = ingest(self.make('scan.pdf'), self.intake)
         self.document = self.intake / f'{STAMP}.pdf'
 
     def test_default_model(self):
@@ -1069,10 +1033,11 @@ class TestTranscribeSettings(TranscribeTestCase):
 
     def test_intake_from_config_file(self):
         other = self.intake.parent / 'other'
+        ingest(self.make('other.pdf'), other)
         with patch.dict(os.environ), patch(TRANSCRIBE, return_value='x'):
             os.environ.pop('FILEZ4EVA_INTAKE', None)
             out, _, code = self.run_app(
-                self.file, config_text=f"filez4eva:\n  intake: {other}\n")
+                STAMP, config_text=f"filez4eva:\n  intake: {other}\n")
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), str(other / f'{STAMP}.pdf.md'))
 
@@ -1103,16 +1068,15 @@ class TestTextDocuments(TranscribeTestCase):
                  ('empty.txt', '')]
         for name, content in cases:
             with self.subTest(name=name):
-                source = self.make(name, content)
+                ingest(self.make(name, content), self.intake)
                 with patch(TRANSCRIBE) as t:
-                    out, command, _ = self.run_command(source)
+                    out, command, _ = self.run_command(STAMP)
                 t.assert_not_called()
                 document = self.intake / (
                     STAMP + ''.join(Path(name).suffixes))
                 self.assertEqual(out, str(document))
                 self.assertEqual(
-                    command.status,
-                    'Ingested 1 file | Not transcribed 1 file (text)')
+                    command.status, 'Not transcribed 1 file (text)')
                 self.assertFalse(Path(f'{document}.md').exists())
                 self.assertEqual(
                     read_sidecar(document)['results']['transcribe'],
@@ -1121,17 +1085,16 @@ class TestTextDocuments(TranscribeTestCase):
                     path.unlink()
 
     def test_text_and_binary_counted_apart(self):
-        self.make('a.pdf')
-        self.make('b.txt', 'text')
+        ingest(self.make('a.pdf'), self.intake)
+        ingest(self.make('b.txt', 'text'), self.intake)
         with patch(TRANSCRIBE, return_value='x') as t:
-            out, command, _ = self.run_command(self.source)
+            out, command, _ = self.run_command()
         t.assert_called_once()
         self.assertEqual(out.splitlines(), [
             str(self.intake / f'{STAMP}.pdf.md'),
             str(self.intake / '20261025-140307-043.txt')])
         self.assertEqual(command.status,
-                         'Ingested 2 files | Transcribed 1 file | '
-                         'Not transcribed 1 file (text)')
+                         'Transcribed 1 file | Not transcribed 1 file (text)')
 
     def test_text_document_is_done_once(self):
         self.make_document(f'{STAMP}.txt', content='hello')
@@ -1155,12 +1118,11 @@ class TestTextDocuments(TranscribeTestCase):
 
     def test_binary_types_go_to_the_model_whatever_the_content(self):
         for name in ['a.PDF', 'b.png', 'c.jpg', 'd.jpeg', 'e.gif', 'f.WEBP']:
-            self.make(name, 'decodes as text')
+            ingest(self.make(name, 'decodes as text'), self.intake)
         with patch(TRANSCRIBE, return_value='x') as t:
-            _, command, _ = self.run_command(self.source)
+            _, command, _ = self.run_command()
         self.assertEqual(t.call_count, 6)
-        self.assertEqual(command.status,
-                         'Ingested 6 files | Transcribed 6 files')
+        self.assertEqual(command.status, 'Transcribed 6 files')
 
     def test_unsupported_binary_files_fail(self):
         cases = [('blob.bin', b'\x00\x01\x02', '.bin'),
@@ -1170,9 +1132,9 @@ class TestTextDocuments(TranscribeTestCase):
                  ('latin.txt', 'caf\u00e9'.encode('latin-1'), '.txt')]
         for name, data, suffix in cases:
             with self.subTest(name=name):
-                source = self.make_bytes(name, data)
+                ingest(self.make_bytes(name, data), self.intake)
                 with patch(TRANSCRIBE) as t:
-                    out, err, code = self.run_app(source)
+                    out, err, code = self.run_app(STAMP)
                 t.assert_not_called()
                 self.assertEqual(code, 1)
                 self.assertIn(

@@ -20,7 +20,7 @@ from filez4eva.stage import stage_line
 
 from kwark.ai import APIError
 
-from test import plain
+from test import ingest, plain
 from test.test_command_review import (
     ANSWERS, AT, CLASSIFY, DATA, EXTRACT, PATTERN, SECOND, STAMP,
     TRANSCRIBE, ReviewTestCase)
@@ -76,7 +76,7 @@ class StowTestCase(ReviewTestCase):
 
 
 class TestStowSelection(StowTestCase):
-    """AC 1: a file, a directory (top level only) or the intake, running
+    """Documents named by ID (#116) or the intake, running
     the missing earlier stages first"""
 
     def test_no_path_is_the_intake(self):
@@ -90,7 +90,7 @@ class TestStowSelection(StowTestCase):
 
     def test_file_outside_intake_runs_every_stage(self):
         source = self.make('Scan 1.PDF')
-        out, command, _, e, t = self.run_command(source, keys='c',
+        out, command, _, e, t = self.run_command(new=source, keys='c',
                                                  answers=ANSWERS)
         self.assertFalse(source.exists())
         t.assert_called_once()
@@ -99,7 +99,7 @@ class TestStowSelection(StowTestCase):
         self.assertEqual(list(self.archived()), [
             'ingest', 'transcribe', 'given', 'classify', 'review', 'stow'])
         self.assertEqual(
-            command.status, 'Ingested 1 file | Transcribed 1 file | '
+            command.status, 'Transcribed 1 file | '
             'Classified 1 file | Reviewed 1 file | Stowed 1 file')
 
     def test_directory_top_level_only(self):
@@ -108,7 +108,7 @@ class TestStowSelection(StowTestCase):
         self.make('.hidden')
         self.make('inner.pdf', where=self.source / 'sub')
         out, command, _, _, _ = self.run_command(
-            self.source, keys='uu',
+            new=self.source, keys='uu',
             answers=ANSWERS + ['20261003', 'amazon', 'receipt'])
         self.assertEqual(out.splitlines(), [
             str(self.stowed),
@@ -118,10 +118,10 @@ class TestStowSelection(StowTestCase):
         self.assertEqual(sorted(p.name for p in self.archive.iterdir()),
                          [f'{STAMP}.pdf.yml', f'{SECOND}.pdf.yml'])
 
-    def test_document_given_with_ingested(self):
+    def test_document_given_by_id(self):
         document = self.make_document(review=REVIEW)
         other = self.make_document(f'{SECOND}.pdf', review=REVIEW)
-        out, _, _, _, _ = self.run_command(ingested=[document.name])
+        out, _, _, _, _ = self.run_command(path=[document.name])
         self.assertEqual(out, str(self.stowed))
         self.assertTrue(other.is_file())
         self.assertNotIn('stow', self.results(other))
@@ -177,24 +177,19 @@ class TestStowSelection(StowTestCase):
         self.assertEqual(seen, [False] * 3 + [True] * 3)
 
     def test_bad_config_fails_before_anything_moves(self):
-        source = self.make('scan.pdf')
+        document = self.make_document(review=REVIEW)
         with self.assertRaisesRegex(Filez4EvaError, 'No target'):
-            self.run_command(source, config={
+            self.run_command(STAMP, config={
                 'filez4eva_intake': str(self.intake)})
-        self.assertTrue(source.is_file())
-
-    def test_empty_directory(self):
-        out, command, _, _, _ = self.run_command(self.source)
-        self.assertEqual(out, '')
-        self.assertEqual(command.status,
-                         f'Nothing to stow: no files in {self.source}')
+        self.assertTrue(document.is_file())
 
     def test_archive_is_never_a_document(self):
         self.make('old.pdf', where=self.archive)
         out, command, _, _, _ = self.run_command()
         self.assertEqual(command.status,
                          'Nothing to stow: the intake is empty')
-        with self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+        with self.assertRaisesRegex(Filez4EvaError,
+                                    'not an ingested document'):
             self.run_command(self.archive)
 
     def test_no_path_ingests_nothing(self):
@@ -216,7 +211,7 @@ class TestStowSelection(StowTestCase):
                                          transcript=None)
         self.make('new.pdf', content='new')
         out, command, _, e, t = self.run_command(
-            self.source, keys='u',
+            new=self.source, keys='u',
             answers=['20261003', 'amazon', 'receipt'])
         new = '20261025-140307-044.pdf'
         self.assertEqual(out, str(self.target / '2026' / 'amazon' /
@@ -225,32 +220,56 @@ class TestStowSelection(StowTestCase):
         self.assertEqual(t.call_args.args[0].name, new)
         e.assert_called_once()
         self.assertEqual(command.status,
-                         'Ingested 1 file | Transcribed 1 file | '
+                         'Transcribed 1 file | '
                          'Classified 1 file | Reviewed 1 file | '
                          'Stowed 1 file')
         self.assertTrue(reviewed.is_file())
         self.assertNotIn('stow', self.results(reviewed))
         self.assertEqual(list(self.results(transcribed)), ['ingest'])
 
-    def test_path_in_intake_is_an_error(self):
+    def test_path_in_intake_from_app(self):
         document = self.make_document(review=REVIEW)
         out, err, code = self.run_app(document)
-        self.assertEqual(code, 1)
-        self.assertIn(f'{document} is in the intake', err)
-        self.assertIn('--ingested NAME', err)
-        self.assertTrue(document.is_file())
-        self.assertFalse(self.stowed.exists())
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), str(self.stowed))
+        self.assertFalse(document.exists())
 
-    def test_ingested_with_path_is_an_error(self):
+    def test_new_file_from_app_is_an_error(self):
+        # AC 8
+        source = self.make('bill.pdf')
         document = self.make_document(review=REVIEW)
-        source = self.make('a.pdf')
-        out, err, code = self.run_app('--ingested', document.name, source)
+        out, err, code = self.run_app(STAMP, source)
         self.assertEqual(code, 1)
-        self.assertIn("can't be combined with a path", err)
+        self.assertIn(f'{source} is not an ingested document; new files go '
+                      f'through ingest first: filez4eva ingest {source}',
+                      ' '.join(err.split()))
         self.assertTrue(document.is_file())
         self.assertTrue(source.is_file())
+        self.assertFalse(self.stowed.exists())
 
-    def test_ingested_two_documents(self):
+    def test_stowed_document_is_an_error(self):
+        # AC 4: nothing changes for any document
+        self.make_document(review=REVIEW)
+        self.run_command()
+        other = self.make_document(f'{SECOND}.pdf', review=dict(
+            REVIEW, data=dict(DATA, date='20261003')))
+        archived = (self.archive / f'{STAMP}.pdf.yml').read_text()
+        for form in [STAMP, f'{STAMP}.pdf', f'{STAMP}.pdf.yml',
+                     str(self.archive / f'{STAMP}.pdf.yml'),
+                     str(self.archive / f'{STAMP}.pdf.md')]:
+            with self.subTest(form=form), self.assertRaisesRegex(
+                    Filez4EvaError,
+                    f'{STAMP} is stowed \\(its sidecar is '
+                    f'{self.archive / STAMP}.pdf.yml\\); `filez4eva unstow '
+                    f'{STAMP}` takes it back out'):
+                self.run_command([SECOND, form])
+        self.assertTrue(other.is_file())
+        self.assertNotIn('stow', self.results(other))
+        self.assertEqual((self.archive / f'{STAMP}.pdf.yml').read_text(),
+                         archived)
+        self.assertTrue(self.stowed.is_file())
+
+    def test_two_documents_by_id(self):
         first = self.make_document(review=REVIEW)
         second = self.make_document(f'{SECOND}.pdf', classify=None,
                                     transcript=None)
@@ -264,7 +283,7 @@ class TestStowSelection(StowTestCase):
                 recording(calls, StowCommand):
             out, command, _, _, _ = self.run_command(
                 keys='u', answers=['20261003', 'amazon', 'receipt'],
-                ingested=[second.name, str(first)])
+                path=[second.name, str(first)])
         # In the order given, transcription first
         self.assertEqual(calls, [
             ('transcribe', second.name), ('classify', second.name),
@@ -357,7 +376,8 @@ class TestStowing(StowTestCase):
     def test_complete_given_data_counts_once(self):
         source = self.make('Scan 1.PDF')
         out, command, _, e, _ = self.run_command(
-            source, date='20261002', field=['account=amazon', 'part=receipt'])
+            new=source, date='20261002',
+            field=['account=amazon', 'part=receipt'])
         e.assert_not_called()
         self.assertEqual(out, str(self.stowed))
         store = load_store(self.target)
@@ -482,7 +502,6 @@ class TestStowOnly(StowTestCase):
     def test_only_skips_unreviewed(self):
         reviewed = self.make_document(review=REVIEW)
         unreviewed = self.make_document(f'{SECOND}.pdf')
-        source = self.make('new.pdf')
         out, command, gt, e, t = self.run_command(only=True)
         gt.assert_not_called()
         e.assert_not_called()
@@ -492,9 +511,6 @@ class TestStowOnly(StowTestCase):
         self.assertIn(f'Skipped {unreviewed}: not reviewed yet', self.err)
         self.assertEqual(command.status,
                          'Stowed 1 file | Skipped 1 file (not reviewed)')
-        out, command, _, _, _ = self.run_command(source, only=True)
-        self.assertIn(f'Skipped {source}: not ingested yet', self.err)
-        self.assertTrue(source.is_file())
 
 
 class TestStowErrors(StowTestCase):
@@ -602,7 +618,7 @@ class TestStowOrder(StowTestCase):
                 recording(calls, ReviewCommand), \
                 recording(calls, StowCommand):
             self.run_command(
-                self.source, keys='uuu',
+                new=self.source, keys='uuu',
                 answers=ANSWERS + ['20261003', 'amazon', 'receipt']
                 + ['20261004', 'amazon', 'receipt'])
         third = '20261025-140307-044.pdf'
@@ -659,7 +675,7 @@ class TestStowOrder(StowTestCase):
         first = self.make_document()
         second = self.make_document(f'{SECOND}.pdf')
         self.command_class = ReviewCommand
-        self.run_command(keys='c', answers=ANSWERS, ingested=[first.name])
+        self.run_command(keys='c', answers=ANSWERS, path=[first.name])
         self.command_class = StowCommand
         out, command, gt, _, _ = self.run_command(only=True)
         gt.assert_not_called()
@@ -679,7 +695,7 @@ class TestStowOrder(StowTestCase):
                 raise value
             return value
         with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
-            self.run_command(self.source, keys='c', answers=ANSWERS,
+            self.run_command(new=self.source, keys='c', answers=ANSWERS,
                              transcribe=transcribe)
         self.assertIn('Transcription failed: nope', self.err)
         failed = self.intake / f'{STAMP}.pdf'
@@ -703,10 +719,10 @@ class TestMainUseCase(StowTestCase):
         self.make('Scan 1.PDF')
         self.make('Scan 2.PDF', content='second')
         self.make('Scan 3.PDF', content='third')
-        out, command, gt, _, _ = self.run_classify(self.source)
+        out, command, gt, _, _ = self.run_classify(new=self.source)
         gt.assert_not_called()
         self.assertEqual(command.status,
-                         'Ingested 3 files | Transcribed 3 files | '
+                         'Transcribed 3 files | '
                          'Classified 3 files')
         self.assertEqual(list(self.source.iterdir()), [])
         third = f'{STAMP[:-3]}044.pdf'
@@ -766,7 +782,7 @@ class TestStowInput(StowInputTestCase):
 
     def test_flags_skip_classify_and_review(self):
         source = self.make('Scan 1.PDF')
-        out, command, gt, e, t = self.run_command(source, **FLAGS)
+        out, command, gt, e, t = self.run_command(new=source, **FLAGS)
         t.assert_called_once()
         e.assert_not_called()
         gt.assert_not_called()
@@ -777,19 +793,19 @@ class TestStowInput(StowInputTestCase):
                          1)
         self.assertEqual(self.intake_names(), ['archive'])
         self.assert_stowed_with_input()
-        self.assertEqual(command.status, 'Ingested 1 file | '
+        self.assertEqual(command.status,
                          'Transcribed 1 file | Given 1 file | Stowed 1 file')
 
     def test_classify_config_not_needed(self):
         source = self.make('Scan 1.PDF')
         config = self.config()
         del config['filez4eva_doctypes']
-        self.run_command(source, config=config, **FLAGS)
+        self.run_command(new=source, config=config, **FLAGS)
         self.assert_stowed_with_input()
 
     def test_stdin_record(self):
         source = self.make('Scan 1.PDF')
-        out, _, gt, e, _ = self.run_command(source, stdin=STDIN)
+        out, _, gt, e, _ = self.run_command(new=source, stdin=STDIN)
         e.assert_not_called()
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed))
@@ -798,7 +814,7 @@ class TestStowInput(StowInputTestCase):
     def test_flags_win_over_stdin(self):
         source = self.make('Scan 1.PDF')
         out, _, gt, _, _ = self.run_command(
-            source, stdin=STDIN.replace('receipt', 'invoice').replace(
+            new=source, stdin=STDIN.replace('receipt', 'invoice').replace(
                 '2026-10-02', '2026-10-09'),
             date='20261002', field=['part=receipt'])
         gt.assert_not_called()
@@ -807,7 +823,7 @@ class TestStowInput(StowInputTestCase):
     def test_cabinet_from_flag(self):
         source = self.make('Scan 1.PDF')
         out, _, gt, e, _ = self.run_command(
-            source, config=self.memories_cabinets(), cabinet='memories',
+            new=source, config=self.memories_cabinets(), cabinet='memories',
             date='20261002', field=['event=grandma-bday', 'part=cake'])
         gt.assert_not_called()
         e.assert_not_called()
@@ -822,7 +838,7 @@ class TestStowInput(StowInputTestCase):
         model fills it in and the record is reviewed"""
         source = self.make('Scan 1.PDF')
         out, command, gt, e, t = self.run_command(
-            source, stdin='data:\n  date: 20261002\n  account: amazon\n',
+            new=source, stdin='data:\n  date: 20261002\n  account: amazon\n',
             keys='c', result={'data': {'part': 'receipt'},
                               'doctype': 'receipt', 'summary': 'Receipt'})
         gt.assert_not_called()
@@ -842,14 +858,14 @@ class TestStowInput(StowInputTestCase):
         self.assertEqual(results['classify']['data'], DATA)
         self.assertEqual(results['review'], REVIEW)
         self.assertEqual(command.status,
-                         'Ingested 1 file | Transcribed 1 file | '
+                         'Transcribed 1 file | '
                          'Classified 1 file | Reviewed 1 file | '
                          'Stowed 1 file')
 
     def test_ingested_document_is_not_ingested_again(self):
         document = self.make_document(classify=None)
         out, command, _, e, t = self.run_command(
-            ingested=[document.name], **FLAGS)
+            path=[document.name], **FLAGS)
         t.assert_not_called()
         e.assert_not_called()
         self.assertEqual(out, str(self.stowed))
@@ -858,7 +874,7 @@ class TestStowInput(StowInputTestCase):
 
     def test_untranscribed_document_is_transcribed(self):
         document = self.make_document(classify=None, transcript=None)
-        _, command, _, e, t = self.run_command(ingested=[document.name],
+        _, command, _, e, t = self.run_command(path=[document.name],
                                                **FLAGS)
         t.assert_called_once()
         e.assert_not_called()
@@ -868,7 +884,7 @@ class TestStowInput(StowInputTestCase):
     def test_only_still_needs_transcript(self):
         document = self.make_document(classify=None, transcript=None)
         _, command, _, _, t = self.run_command(
-            ingested=[document.name], only=True, **FLAGS)
+            path=[document.name], only=True, **FLAGS)
         t.assert_not_called()
         self.assertTrue(document.is_file())
         self.assertEqual(command.status,
@@ -877,7 +893,7 @@ class TestStowInput(StowInputTestCase):
     def test_only_with_complete_data_stows(self):
         document = self.make_document(classify=None)
         out, command, gt, e, _ = self.run_command(
-            ingested=[document.name], only=True, **FLAGS)
+            path=[document.name], only=True, **FLAGS)
         e.assert_not_called()
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed))
@@ -886,14 +902,14 @@ class TestStowInput(StowInputTestCase):
     def test_only_with_partial_data_skips(self):
         document = self.make_document(classify=None)
         _, command, _, e, _ = self.run_command(
-            ingested=[document.name], only=True, date='20261002')
+            path=[document.name], only=True, date='20261002')
         e.assert_not_called()
         self.assertEqual(command.status, 'Skipped 1 file (not classified)')
         self.assertNotIn('given', self.results(document))
 
     def test_only_with_complete_data_and_several_cabinets(self):
         document = self.make_document(classify=None)
-        vals = dict(ingested=[document.name], only=True,
+        vals = dict(path=[document.name], only=True,
                     config=self.memories_cabinets(), date='20261002',
                     field=['event=grandma-bday', 'part=cake'])
         # The cabinet isn't known without asking, so --only skips it
@@ -908,7 +924,7 @@ class TestStowInput(StowInputTestCase):
 
     def test_equal_values_on_a_reviewed_document(self):
         document = self.make_document(review=REVIEW)
-        out, command, _, e, _ = self.run_command(ingested=[document.name],
+        out, command, _, e, _ = self.run_command(path=[document.name],
                                                  **FLAGS)
         e.assert_not_called()
         self.assertEqual(out, str(self.stowed))
@@ -940,7 +956,7 @@ class TestStowInput(StowInputTestCase):
 
     def test_scripted_stow_of_a_classified_document(self):
         document = self.make_document()
-        out, _, _, _, _ = self.run_command(ingested=[document.name],
+        out, _, _, _, _ = self.run_command(path=[document.name],
                                            stdin=STDIN)
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(self.archived()['review'], INPUT)
@@ -950,7 +966,7 @@ class TestStowInput(StowInputTestCase):
         self.stowed.parent.mkdir(parents=True)
         self.stowed.write_text('already here')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(source, **FLAGS)
+            self.run_command(new=source, **FLAGS)
         self.assertIn('File already exists', self.err)
         self.assertEqual(self.stowed.read_text(), 'already here')
         document = self.intake / f'{STAMP}.pdf'
@@ -962,7 +978,7 @@ class TestStowInput(StowInputTestCase):
         self.stowed.parent.mkdir(parents=True)
         self.stowed.write_text('already here')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(ingested=[document.name], **FLAGS)
+            self.run_command(path=[document.name], **FLAGS)
         self.assertEqual(self.results(document)['review'], REVIEW)
         self.assertNotIn('stow', self.results(document))
 
@@ -974,7 +990,7 @@ class TestStowInput(StowInputTestCase):
         self.stowed.parent.mkdir(parents=True)
         self.stowed.write_text('already here')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(source, **FLAGS)
+            self.run_command(new=source, **FLAGS)
         self.stowed.unlink()
         out, command, gt, e, t = self.run_command(only=True)
         t.assert_not_called()
@@ -989,10 +1005,10 @@ class TestStowInput(StowInputTestCase):
         self.stowed.parent.mkdir(parents=True)
         self.stowed.write_text('already here')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(source, **FLAGS)
+            self.run_command(new=source, **FLAGS)
         self.stowed.unlink()
         out, command, gt, e, t = self.run_command(
-            ingested=[str(self.intake / f'{STAMP}.pdf')], **FLAGS)
+            path=[str(self.intake / f'{STAMP}.pdf')], **FLAGS)
         t.assert_not_called()
         e.assert_not_called()
         gt.assert_not_called()
@@ -1003,7 +1019,7 @@ class TestStowInput(StowInputTestCase):
 
 class TestStowGivenDataForEveryDocument(StowInputTestCase):
     """#74 behaviours 1 and 5: given data applies to a directory, the
-    intake and several --ingested documents"""
+    intake and several documents named by ID"""
 
     def test_directory_stows_every_file(self):
         # The extension is kept, so the destinations differ
@@ -1011,7 +1027,7 @@ class TestStowGivenDataForEveryDocument(StowInputTestCase):
             self.make(name)
         for vals in [FLAGS, {'stdin': STDIN}]:
             with self.subTest(vals=vals):
-                out, command, gt, e, _ = self.run_command(self.source,
+                out, command, gt, e, _ = self.run_command(new=self.source,
                                                           **vals)
                 e.assert_not_called()
                 gt.assert_not_called()
@@ -1020,7 +1036,7 @@ class TestStowGivenDataForEveryDocument(StowInputTestCase):
                 self.assertEqual(out.splitlines(), [
                     f'{base}.pdf', f'{base}.jpg', f'{base}.png'])
                 self.assertEqual(command.status,
-                                 'Ingested 3 files | Transcribed 3 files | '
+                                 'Transcribed 3 files | '
                                  'Given 3 files | Stowed 3 files')
                 self.assertEqual(list(self.source.iterdir()), [])
                 for name in [f'{STAMP}.pdf', f'{SECOND}.jpg']:
@@ -1047,7 +1063,7 @@ class TestStowGivenDataForEveryDocument(StowInputTestCase):
         first = self.make_document(classify=None)
         second = self.make_document(f'{SECOND}.jpg', classify=None)
         out, _, _, e, _ = self.run_command(
-            ingested=[second.name, first.name], stdin=STDIN)
+            path=[second.name, first.name], stdin=STDIN)
         e.assert_not_called()
         self.assertEqual(out.splitlines(), [
             str(self.stowed.with_suffix('.jpg')), str(self.stowed)])
@@ -1055,7 +1071,7 @@ class TestStowGivenDataForEveryDocument(StowInputTestCase):
     def test_same_ingested_twice_is_one_document(self):
         document = self.make_document(classify=None)
         out, _, _, _, _ = self.run_command(
-            ingested=[document.name, str(document)], **FLAGS)
+            path=[document.name, str(document)], **FLAGS)
         self.assertEqual(out, str(self.stowed))
 
 
@@ -1096,7 +1112,7 @@ class TestStowInputErrors(StowInputTestCase):
 
     def test_stdin_keys_that_are_not_field_names_are_ignored(self):
         source = self.make('Scan 1.PDF')
-        self.run_command(source, stdin=STDIN + '  Not A Name: x\n'
+        self.run_command(new=source, stdin=STDIN + '  Not A Name: x\n'
                          '  title: ~\n')
         self.assert_stowed_with_input()
 
@@ -1111,13 +1127,12 @@ class TestStowInputErrors(StowInputTestCase):
         self.assertIn(f'Unknown cabinet gone for {document.name}', self.err)
         self.assertNotIn('review', self.results(document))
 
-    def test_companion_file_is_an_error(self):
+    def test_stray_file_is_an_error(self):
         document = self.make_document()
-        with self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
-            self.run_command(f'{document}.yml', **FLAGS)
+        stray = self.make('stray.pdf', where=self.intake)
         with self.assertRaisesRegex(Filez4EvaError,
-                                    'not a document ingested'):
-            self.run_command(ingested=[f'{document.name}.yml'], **FLAGS)
+                                    'not an ingested document'):
+            self.run_command([f'{document}.yml', stray], **FLAGS)
         self.assertNotIn('review', self.results(document))
 
     def test_conflict_with_a_reviewed_document(self):
@@ -1138,7 +1153,7 @@ class TestStowInputErrors(StowInputTestCase):
 
     def test_conflict_with_a_given_value(self):
         document = self.make_document(classify=None)
-        self.run_classify(ingested=[document.name], date='20261001')
+        self.run_classify(path=[document.name], date='20261001')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
             self.run_command(**FLAGS)
         self.assertIn('Date 20261002 given, but '
@@ -1179,27 +1194,27 @@ class TestStowInputCommandLine(StowInputTestCase):
                 self.patch_stream(stdin), \
                 self.patch_ttyin(''), self.patchout() as o, self.patcherr():
             Filez4EvaApp.start('--config', str(config), 'stow',
-                               str(source), *args, debug=True)
+                               *args, str(source), debug=True)
         e.assert_not_called()
         o.seek(0)
         return o.read()
 
     def test_command_line(self):
-        source = self.make('Scan 1.PDF')
+        source = ingest(self.make('Scan 1.PDF'), self.intake)
         out = self.start(source, 'data:\n  part: receipt\n', '-d',
                          '20261002', '-f', 'account=amazon')
         self.assertEqual(out.strip(), str(self.stowed))
         self.assert_stowed_with_input()
 
     def test_flags_only(self):
-        source = self.make('Scan 1.PDF')
+        source = ingest(self.make('Scan 1.PDF'), self.intake)
         out = self.start(source, '', '-d', '20261002', '-f',
                          'account=amazon', '-f', 'part=receipt')
         self.assertEqual(out.strip(), str(self.stowed))
         self.assert_stowed_with_input()
 
     def test_stdin_only(self):
-        source = self.make('Scan 1.PDF')
+        source = ingest(self.make('Scan 1.PDF'), self.intake)
         out = self.start(source, STDIN)
         self.assertEqual(out.strip(), str(self.stowed))
         self.assert_stowed_with_input()
@@ -1212,7 +1227,7 @@ class TestStowCabinet(StowTestCase):
     def test_cabinet_alone_is_not_input_data(self):
         source = self.make('Scan 1.PDF')
         out, command, gt, e, t = self.run_command(
-            source, config=self.memories_cabinets(), cabinet='accounts',
+            new=source, config=self.memories_cabinets(), cabinet='accounts',
             keys='c', answers=ANSWERS)
         t.assert_called_once()
         e.assert_called_once()
@@ -1222,13 +1237,13 @@ class TestStowCabinet(StowTestCase):
         self.assertEqual(results['given'], {'at': AT, 'cabinet': 'accounts'})
         self.assertNotIn('input', results['review'])
         self.assertEqual(
-            command.status, 'Ingested 1 file | Transcribed 1 file | '
+            command.status, 'Transcribed 1 file | '
             'Classified 1 file | Reviewed 1 file | Stowed 1 file')
 
     def test_prompt_before_classify_then_review_and_stow(self):
         source = self.make('Scan 1.PDF')
         out, _, gt, e, _ = self.run_command(
-            source, config=self.memories_cabinets(), keys='u',
+            new=source, config=self.memories_cabinets(), keys='u',
             answers=['accounts'] + ANSWERS)
         self.assertEqual(self.prompts(gt)[0],
                          ('Cabinet: ', ['accounts', 'memories']))
@@ -1288,7 +1303,7 @@ class TestStowCabinet(StowTestCase):
         data['results']['given'] = {'at': AT, 'cabinet': 'memories'}
         Path(f'{document}.yml').write_text(yaml.safe_dump(data))
         out, _, gt, _, _ = self.run_command(
-            config=self.memories_cabinets(), ingested=[document.name],
+            config=self.memories_cabinets(), path=[document.name],
             date='20261002', field=['event=grandma-bday', 'part=cake'])
         gt.assert_not_called()
         self.assertEqual(self.archived()['review'], {
@@ -1304,7 +1319,7 @@ class TestStowCabinet(StowTestCase):
                                             '1 of 1 file failed'):
                     self.run_command(
                         config=self.memories_cabinets(),
-                        ingested=[document.name], date='20261002',
+                        path=[document.name], date='20261002',
                         field=['event=grandma-bday', 'part=cake'], **vals)
                 self.assertIn('Cabinet memories given, but '
                               f'{document.name} already has cabinet '
@@ -1320,12 +1335,12 @@ class TestStowCabinet(StowTestCase):
         with self.assertRaisesRegex(Filez4EvaError,
                                     '1 of 2 files failed to stow'):
             self.run_command(
-                self.source, config=self.memories_cabinets(),
+                new=self.source, config=self.memories_cabinets(),
                 answers=['memories', 'accounts'], date='20261002',
                 field=['account=amazon', 'part=receipt'])
         first = self.intake / f'{STAMP}.pdf'
-        self.assertIn(f'Failed to stow {self.source / "a.pdf"} (now {first})'
-                      ': Unknown field account for cabinet memories', self.err)
+        self.assertIn(f'Failed to stow {first}: Unknown field account for '
+                      'cabinet memories', self.err)
         self.assertNotIn('given', self.results(first))
         self.assertTrue(self.stowed.with_suffix('.jpg').is_file())
 
@@ -1347,10 +1362,10 @@ class TestStowProgress(StowTestCase):
 
     def test_every_stage_names_the_document(self):
         source = self.make('Scan 1.PDF')
-        out, _, _, _, _ = self.run_command(source, keys='c', answers=ANSWERS)
+        out, _, _, _, _ = self.run_command(new=source, keys='c',
+                                           answers=ANSWERS)
         name = f'{STAMP}.pdf'
         self.assertEqual(self.progress(), [
-            f'Ingesting {source}',
             f'Transcribing {name} (Scan 1.PDF)',
             f'Classifying {name} (Scan 1.PDF)',
             f'Reviewing {name} (Scan 1.PDF)',
@@ -1362,22 +1377,20 @@ class TestStowProgress(StowTestCase):
         self.make('a.pdf')
         self.make('b.pdf')
         out, _, _, _, _ = self.run_command(
-            self.source, keys='uu',
+            new=self.source, keys='uu',
             answers=ANSWERS + ['20261003', 'amazon', 'receipt'])
         first, second = f'{STAMP}.pdf', f'{SECOND}.pdf'
-        self.assertEqual(self.progress()[:4], [
-            f'Ingesting {self.source / "a.pdf"}',
-            f'Ingesting {self.source / "b.pdf"}',
+        self.assertEqual(self.progress()[:2], [
             f'Transcribing {first} (a.pdf)',
             f'Transcribing {second} (b.pdf)'])
-        self.assertEqual(self.progress()[4:8], [
+        self.assertEqual(self.progress()[2:6], [
             f'Classifying {first} (a.pdf)', f'Reviewing {first} (a.pdf)',
             f'Stowing {first} (a.pdf)', f'Stowed to {self.stowed}'])
-        self.assertEqual(self.progress()[8:11], [
+        self.assertEqual(self.progress()[6:9], [
             f'Classifying {second} (b.pdf)', f'Reviewing {second} (b.pdf)',
             f'Stowing {second} (b.pdf)'])
         stowed = self.stowed.with_name('20261003-receipt.pdf')
-        self.assertEqual(self.progress()[11:], [f'Stowed to {stowed}'])
+        self.assertEqual(self.progress()[9:], [f'Stowed to {stowed}'])
         self.assertTrue(stowed.is_absolute())
         self.assertTrue(stowed.is_file())
         # stdout: just the two destinations
@@ -1393,10 +1406,11 @@ class TestStowProgress(StowTestCase):
     def test_complete_given_data_has_no_classify_or_review_line(self):
         source = self.make('Scan 1.PDF')
         out, _, _, _, _ = self.run_command(
-            source, date='20261002', field=['account=amazon', 'part=receipt'])
+            new=source, date='20261002',
+            field=['account=amazon', 'part=receipt'])
         name = f'{STAMP}.pdf'
         self.assertEqual(self.progress(), [
-            f'Ingesting {source}', f'Transcribing {name} (Scan 1.PDF)',
+            f'Transcribing {name} (Scan 1.PDF)',
             f'Stowing {name} (Scan 1.PDF)', f'Stowed to {self.stowed}'])
         self.assertEqual(out, str(self.stowed))
 
@@ -1460,7 +1474,7 @@ class TestStowTextDocuments(StowTestCase):
                 source = self.make(name, content)
                 suffix = ''.join(Path(name).suffixes)
                 out, command, _, e, t = self.run_command(
-                    source, keys='c', answers=ANSWERS)
+                    new=source, keys='c', answers=ANSWERS)
                 t.assert_not_called()
                 e.assert_called_once()
                 self.assertTrue(e.call_args.args[0].endswith(
@@ -1480,7 +1494,7 @@ class TestStowTextDocuments(StowTestCase):
                 self.assertEqual(results['transcribe'], {
                     'at': AT, 'raw': True, 'length': len(content)})
                 self.assertEqual(
-                    command.status, 'Ingested 1 file | Not transcribed 1 '
+                    command.status, 'Not transcribed 1 '
                     'file (text) | Classified 1 file | Reviewed 1 file | '
                     'Stowed 1 file')
 
@@ -1528,7 +1542,8 @@ class TestStowYearOnlyPattern(StowTestCase):
     def test_classify_proposes_the_date_and_review_shows_it(self):
         source = self.make('Scan 1.PDF')
         out, command, _, e, _ = self.run_command(
-            source, config=self.year_config(), keys='c', result=YEAR_RESULT)
+            new=source, config=self.year_config(), keys='c',
+            result=YEAR_RESULT)
         schema = e.call_args.args[1]['properties']['data']
         self.assertEqual(schema['required'], ['date', 'project', 'label'])
         self.assertEqual(schema['properties']['date']['pattern'],
@@ -1555,7 +1570,7 @@ class TestStowYearOnlyPattern(StowTestCase):
     def test_date_flag_sets_the_date(self):
         source = self.make('Scan 1.PDF')
         out, _, gt, e, _ = self.run_command(
-            source, config=self.year_config(), date='20261002',
+            new=source, config=self.year_config(), date='20261002',
             field=['project=garden', 'label=plan'])
         gt.assert_not_called()
         e.assert_not_called()
@@ -1565,10 +1580,10 @@ class TestStowYearOnlyPattern(StowTestCase):
             'data': YEAR_DATA})
 
     def test_invalid_date_flag_fails_before_anything_moves(self):
-        source = self.make('Scan 1.PDF')
+        source = self.make_document(classify=None, transcript=None)
         with self.assertRaisesRegex(Filez4EvaError, 'Date must match format '
                                     "YYYYMMDD: '20260231'"):
-            self.run_command(source, config=self.year_config(),
+            self.run_command(STAMP, config=self.year_config(),
                              date='20260231',
                              field=['project=garden', 'label=plan'])
         self.assertTrue(source.is_file())
@@ -1577,7 +1592,7 @@ class TestStowYearOnlyPattern(StowTestCase):
     def test_per_cabinet_pattern(self):
         source = self.make('Scan 1.PDF')
         out, _, _, _, _ = self.run_command(
-            source, config=self.year_cabinets(), cabinet='projects',
+            new=source, config=self.year_cabinets(), cabinet='projects',
             date='20261002', field=['project=garden', 'label=plan'])
         self.assertEqual(out, str(self.stowed))
 
@@ -1634,16 +1649,17 @@ class TestStowYearOnlyPattern(StowTestCase):
 class TestStowManual(StowTestCase):
     """#100: stow --manual files a document without the AI"""
 
-    def run_manual(self, path=None, **kwargs):
+    def run_manual(self, path=None, new=None, **kwargs):
         """Run with --manual and an AI that fails if called"""
-        return self.run_command(path, manual=True, transcribe=AssertionError,
+        return self.run_command(path, new, manual=True,
+                                transcribe=AssertionError,
                                 extract=AssertionError, **kwargs)
 
     def test_new_file(self):
-        # AC 1, 3: `stow --manual -c accounts FILE`
+        # AC 1, 3: `ingest FILE`, then `stow --manual -c accounts ID`
         source = self.make('bill.pdf')
         out, command, gt, e, t = self.run_manual(
-            source, keys='c', answers=ANSWERS,
+            new=source, keys='c', answers=ANSWERS,
             config=self.memories_cabinets(), cabinet='accounts')
         e.assert_not_called()
         t.assert_not_called()
@@ -1659,13 +1675,14 @@ class TestStowManual(StowTestCase):
                          ['ingest', 'given', 'review', 'stow'])
         self.assertEqual(results['review']['cabinet'], 'accounts')
         self.assertEqual(command.status,
-                         'Ingested 1 file | Reviewed 1 file | Stowed 1 file')
+                         'Reviewed 1 file | Stowed 1 file')
 
     def test_unsupported_file_type(self):
         # AC 4
         source = self.source / 'bundle.zip'
         source.write_bytes(b'PK\x03\x04\x00\xff\x00')
-        out, _, _, _, _ = self.run_manual(source, keys='c', answers=ANSWERS)
+        out, _, _, _, _ = self.run_manual(new=source, keys='c',
+                                          answers=ANSWERS)
         stowed = self.target / '2026' / 'amazon' / '20261002-receipt.zip'
         self.assertEqual(out, str(stowed))
         self.assertEqual(stowed.read_bytes(), b'PK\x03\x04\x00\xff\x00')
@@ -1677,7 +1694,7 @@ class TestStowManual(StowTestCase):
                 source = self.make('bill.pdf')
                 self.command_class = ReviewCommand
                 try:
-                    self.run_manual(source, keys='c', answers=ANSWERS)
+                    self.run_manual(new=source, keys='c', answers=ANSWERS)
                 finally:
                     self.command_class = StowCommand
                 out, command, gt, e, t = self.run_command(
@@ -1692,11 +1709,12 @@ class TestStowManual(StowTestCase):
     def test_complete_given_data(self):
         source = self.make('bill.pdf')
         out, command, gt, _, _ = self.run_manual(
-            source, date='20261002', field=['account=amazon', 'part=receipt'])
+            new=source, date='20261002',
+            field=['account=amazon', 'part=receipt'])
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(command.status,
-                         'Ingested 1 file | Given 1 file | Stowed 1 file')
+                         'Given 1 file | Stowed 1 file')
 
     def test_quit_stows_nothing(self):
         document = self.make_document(classify=None, transcript=None)
@@ -1767,7 +1785,7 @@ class TestStowUnsupportedFileType(StowTestCase):
         # AC 1, 4, 6: one notice, blank prompts, confirm, stowed; no AI
         source = self.make_docx()
         out, command, gt, e, t = self.run_command(
-            source, keys='c', answers=ANSWERS, transcribe=AssertionError,
+            new=source, keys='c', answers=ANSWERS, transcribe=AssertionError,
             extract=AssertionError)
         e.assert_not_called()
         t.assert_not_called()
@@ -1787,13 +1805,13 @@ class TestStowUnsupportedFileType(StowTestCase):
         self.assertEqual(sorted(p.name for p in self.intake.iterdir()),
                          ['archive'])
         self.assertEqual(command.status,
-                         'Ingested 1 file | Reviewed 1 file | Stowed 1 file')
+                         'Reviewed 1 file | Stowed 1 file')
 
     def test_cabinet_prompt_with_several_cabinets(self):
         # Decisions: the cabinet is chosen as today
         source = self.make_docx()
         out, _, gt, _, _ = self.run_command(
-            source, keys='c', answers=['accounts'] + ANSWERS,
+            new=source, keys='c', answers=['accounts'] + ANSWERS,
             config=self.memories_cabinets(), extract=AssertionError)
         self.assertEqual(self.prompts(gt)[0],
                          ('Cabinet: ', ['accounts', 'memories']))
@@ -1817,7 +1835,7 @@ class TestStowUnsupportedFileType(StowTestCase):
                 recording(calls, ReviewCommand), \
                 recording(calls, StowCommand):
             out, command, _, e, t = self.run_command(
-                self.source, keys='cc',
+                new=self.source, keys='cc',
                 answers=['20261003', 'amazon', 'letter'], extract=extract)
         pdf, docx = f'{STAMP}.pdf', f'{SECOND}.docx'
         self.assertEqual(calls, [
@@ -1833,7 +1851,7 @@ class TestStowUnsupportedFileType(StowTestCase):
         self.assertIn('classify', self.archived(pdf))
         self.assertNotIn('classify', self.archived(docx))
         self.assertEqual(command.status,
-                         'Ingested 2 files | Transcribed 1 file | '
+                         'Transcribed 1 file | '
                          'Classified 1 file | Reviewed 2 files | '
                          'Stowed 2 files')
 
@@ -1842,7 +1860,7 @@ class TestStowUnsupportedFileType(StowTestCase):
         source = self.source / 'blob'
         source.write_bytes(b'\xff\xfe\x00binary')
         out, _, _, _, _ = self.run_command(
-            source, keys='c', answers=ANSWERS, extract=AssertionError)
+            new=source, keys='c', answers=ANSWERS, extract=AssertionError)
         stowed = self.stowed.with_suffix('')
         self.assertEqual(out, str(stowed))
         self.assertIn(f"Can't transcribe {STAMP} (unsupported file type "
@@ -1852,7 +1870,7 @@ class TestStowUnsupportedFileType(StowTestCase):
         # AC 5
         source = self.make_docx()
         out, _, gt, _, _ = self.run_command(
-            source, keys='c', answers=ANSWERS, date='20261002',
+            new=source, keys='c', answers=ANSWERS, date='20261002',
             field=['part=receipt'], extract=AssertionError)
         self.assertEqual(self.prompts(gt), [
             ('Date: ', [], '20261002'), ('Account: ', ['amazon']),
@@ -1863,18 +1881,19 @@ class TestStowUnsupportedFileType(StowTestCase):
         # Decisions: complete given data skips review, as today
         source = self.make_docx()
         out, command, gt, _, _ = self.run_command(
-            source, date='20261002', field=['account=amazon', 'part=receipt'],
+            new=source, date='20261002',
+            field=['account=amazon', 'part=receipt'],
             extract=AssertionError)
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed_docx))
         self.assertEqual(command.status,
-                         'Ingested 1 file | Given 1 file | Stowed 1 file')
+                         'Given 1 file | Stowed 1 file')
 
     def test_redo_prompts_for_new_cabinet_without_ai(self):
         # AC 5
         source = self.make_docx()
         out, _, gt, _, _ = self.run_command(
-            source, keys='rc', config=self.memories_cabinets(),
+            new=source, keys='rc', config=self.memories_cabinets(),
             cabinet='accounts', extract=AssertionError,
             answers=ANSWERS + ['memories'] + list(MEMORY.values()))
         self.assertEqual(self.prompts(gt)[3:], [
@@ -1892,12 +1911,12 @@ class TestStowUnsupportedFileType(StowTestCase):
         self.command_class = ReviewCommand
         try:
             out, command, _, e, _ = self.run_command(
-                source, keys='c', answers=ANSWERS, extract=AssertionError)
+                new=source, keys='c', answers=ANSWERS, extract=AssertionError)
         finally:
             self.command_class = StowCommand
         document = self.intake / f'{STAMP}.docx'
         self.assertEqual(out, str(document))
-        self.assertEqual(command.status, 'Ingested 1 file | Reviewed 1 file')
+        self.assertEqual(command.status, 'Reviewed 1 file')
         self.assertFalse(self.stowed_docx.exists())
         self.assertEqual(plain(self.err).count(self.NOTICE), 1)
         results = self.results(document)
@@ -1914,7 +1933,7 @@ class TestStowUnsupportedFileType(StowTestCase):
         source = self.make('a.pdf')
         with self.assertRaisesRegex(Filez4EvaError,
                                     '1 of 1 file failed to stow'):
-            self.run_command(source, transcribe=APIError('nope'),
+            self.run_command(new=source, transcribe=APIError('nope'),
                              extract=AssertionError)
         self.assertIn('Transcription failed: nope', self.err)
         self.assertNotIn("Can't transcribe", self.err)

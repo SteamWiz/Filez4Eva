@@ -20,7 +20,7 @@ from filez4eva.command.transcribe_command import format_transcript
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import load_store, values_path
 from filez4eva.stow import Cabinet
-from test import plain
+from test import documents, ingest, ingest_dir, new_documents, plain
 
 
 EXTRACT = 'filez4eva.command.classify_command.extract'
@@ -137,18 +137,23 @@ class ClassifyTestCase(WizLibTestCase):
                          'pattern': '{event}/{date}',
                          'description': 'Family photos'}}, **extra)
 
-    def run_command(self, path=None, config=None, result=RESULT,
+    def run_command(self, path=None, new=None, config=None, result=RESULT,
                     markdown='# Hi', extract=None, answers=None, stdin='',
                     **vals):
-        """Run the command directly with fake config; return (output,
-        command, stderr, extract mock, transcribe mock). answers are the
-        answers to text prompts (or a function standing in for get_text);
-        without them, any prompt fails the test. stdin is the text piped
-        in (none by default)."""
+        """Run the command directly on path (one document, or a list; any
+        form of ID), or on new files (new: a file or directory, ingested
+        first, as with `filez4eva ingest`), with fake config; return
+        (output, command, stderr, extract mock, transcribe mock). answers
+        are the answers to text prompts (or a function standing in for
+        get_text); without them, any prompt fails the test. stdin is the
+        text piped in (none by default)."""
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(**(config or self.config()))
-        command = ClassifyCommand(
-            app, path=None if path is None else str(path), **vals)
+        if new is not None:
+            # New files go through ingest first, then the stage command
+            # names them
+            path = new_documents(new, self.intake)
+        command = ClassifyCommand(app, documents=documents(path), **vals)
         effect = {'side_effect': extract} if extract \
             else {'return_value': result}
         if answers is None:
@@ -211,33 +216,26 @@ class ClassifyTestCase(WizLibTestCase):
 
 
 class TestClassifySelection(ClassifyTestCase):
-    """AC 1: a file, a directory (top level only) or the intake"""
+    """Documents named by ID (#116) or the intake"""
 
-    def test_file_outside_intake(self):
+    def test_ingested_file_by_id(self):
         source = self.make('Scan 1.PDF')
-        out, command, _, e, t = self.run_command(source)
-        document = self.intake / f'{STAMP}.pdf'
-        self.assertFalse(source.exists())
+        document = ingest(source, self.intake)
+        out, command, _, e, t = self.run_command(STAMP)
+        self.assertEqual(document, self.intake / f'{STAMP}.pdf')
         t.assert_called_once()
         e.assert_called_once()
         self.assertEqual(out, str(document))
         self.assertEqual(self.intake_names(), [
             f'{STAMP}.pdf', f'{STAMP}.pdf.md', f'{STAMP}.pdf.yml'])
 
-    def test_directory_top_level_only(self):
-        self.make('b.pdf')
-        self.make('a.png')
-        self.make('.hidden')
-        self.make('inner.pdf', where=self.source / 'sub')
-        (self.source / 'link.pdf').symlink_to(self.source / 'b.pdf')
-        out, command, _, e, _ = self.run_command(self.source)
-        first = self.intake / f'{STAMP}.png'
-        second = self.intake / '20261025-140307-043.pdf'
-        self.assertEqual(out.splitlines(), [str(first), str(second)])
-        self.assertEqual(e.call_count, 2)
-        self.assertEqual(sorted(p.name for p in self.source.iterdir()),
-                         ['.hidden', 'link.pdf', 'sub'])
-        self.assertTrue((self.source / 'sub' / 'inner.pdf').is_file())
+    def test_new_file_or_directory_is_an_error(self):
+        source = self.make('b.pdf')
+        for path in [source, self.source]:
+            with self.subTest(path=path), self.assertRaisesRegex(
+                    Filez4EvaError, f'filez4eva ingest {path}'):
+                self.run_command(path)
+        self.assertTrue(source.is_file())
 
     def test_no_path_is_the_intake(self):
         document = self.make_document()
@@ -251,38 +249,38 @@ class TestClassifySelection(ClassifyTestCase):
                                 (self.intake / 'archive').iterdir()),
                          ['old.pdf'])
 
-    def test_document_in_intake_given_as_file_is_an_error(self):
+    def test_document_in_intake_given_as_file(self):
         document = self.make_document()
         out, err, code, e = self.run_app(self.config_text(), document)
-        self.assertEqual(code, 1)
-        self.assertIn('is in the intake', err)
-        self.assertIn('--ingested', err)
-        e.assert_not_called()
-        self.assertIsNone(self.classified(document))
+        self.assertEqual(code, 0)
+        e.assert_called_once()
+        self.assertEqual(out.strip(), str(document))
 
     def test_intake_subdirectory_is_refused(self):
         old = self.make('old.pdf', where=self.intake / 'archive')
-        with patch(TRANSCRIBE) as t, \
-                self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
+        with patch(TRANSCRIBE) as t, self.assertRaisesRegex(
+                Filez4EvaError, 'not an ingested document'):
             self.run_command(old.parent)
         t.assert_not_called()
 
-    def test_companion_given_as_file_is_error(self):
-        document = self.make_document()
-        with self.assertRaisesRegex(Filez4EvaError, 'in the intake'):
-            self.run_command(Path(f'{document}.md'))
-        with self.assertRaisesRegex(Filez4EvaError,
-                                    'not a document ingested'):
-            self.run_command(ingested=[f'{document.name}.md'])
+    def test_companion_given_as_file(self):
+        for form in [f'{STAMP}.pdf.md', f'{STAMP}.pdf.yml']:
+            with self.subTest(form=form):
+                document = self.make_document()
+                out, _, _, e, _ = self.run_command(self.intake / form)
+                e.assert_called_once()
+                self.assertEqual(out, str(document))
+                for path in self.intake.iterdir():
+                    path.unlink()
 
-    def test_ingested_two_documents(self):
+    def test_two_documents_by_id(self):
         first = self.make_document()
         second = self.make_document('20261025-140307-043.pdf',
                                     transcript=None)
         other = self.make_document('20261025-140307-044.pdf',
                                    transcript=None)
         out, command, _, e, t = self.run_command(
-            ingested=[second.name, first.name])
+            ['20261025-140307-043', first.name])
         self.assertEqual(out.splitlines(), [str(second), str(first)])
         t.assert_called_once()
         self.assertEqual(t.call_args.args[0], second)
@@ -291,42 +289,17 @@ class TestClassifySelection(ClassifyTestCase):
                          'Transcribed 1 file | Classified 2 files')
         self.assertEqual(list(read_sidecar(other)['results']), ['ingest'])
 
-    def test_ingested_with_path_is_an_error(self):
-        document = self.make_document()
-        source = self.make('a.pdf')
-        with self.assertRaisesRegex(Filez4EvaError, "can't be combined"):
-            self.run_command(source, ingested=[document.name])
-        self.assertTrue(source.exists())
-        self.assertIsNone(self.classified(document))
-
-    def test_path_run_leaves_intake_documents_alone(self):
-        document = self.make_document(transcript=None)
-        self.make('a.pdf')
-        out, command, _, e, t = self.run_command(self.source)
-        new = self.intake / '20261025-140307-043.pdf'
-        self.assertEqual(out, str(new))
-        t.assert_called_once()
-        self.assertEqual(t.call_args.args[0], new)
-        e.assert_called_once()
-        self.assertEqual(list(read_sidecar(document)['results']), ['ingest'])
-
     def test_missing_path(self):
-        with self.assertRaisesRegex(Filez4EvaError, 'must exist'):
+        with self.assertRaisesRegex(Filez4EvaError, 'no such document'):
             self.run_command(self.source / 'missing.pdf')
-
-    def test_empty_directory(self):
-        out, command, _, _, _ = self.run_command(self.source)
-        self.assertEqual(out, '')
-        self.assertEqual(command.status,
-                         f'Nothing to classify: no files in {self.source}')
 
 
 class TestClassifyPrerequisites(ClassifyTestCase):
     """AC 2: ingest and transcribe first, never prompt"""
 
-    def test_ingests_and_transcribes_first(self):
-        source = self.make('Scan 1.PDF')
-        _, command, _, e, t = self.run_command(source)
+    def test_transcribes_first(self):
+        ingest(self.make('Scan 1.PDF'), self.intake)
+        _, command, _, e, t = self.run_command(STAMP)
         document = self.intake / f'{STAMP}.pdf'
         t.assert_called_once()
         self.assertEqual(t.call_args.args[0], document)
@@ -336,9 +309,8 @@ class TestClassifyPrerequisites(ClassifyTestCase):
         self.assertEqual(results['transcribe']['transcript'],
                          f'{STAMP}.pdf.md')
         self.assertIn('# Hi', e.call_args.args[0])
-        self.assertEqual(
-            command.status,
-            'Ingested 1 file | Transcribed 1 file | Classified 1 file')
+        self.assertEqual(command.status,
+                         'Transcribed 1 file | Classified 1 file')
 
     def test_ingested_but_not_transcribed(self):
         document = self.make_document(transcript=None)
@@ -354,9 +326,9 @@ class TestClassifyPrerequisites(ClassifyTestCase):
         # TTYIN raises if anything is asked
         self.make('scan.pdf')
         out, command, _, _, _ = self.run_command(
-            self.source, config=self.two_cabinets(), cabinet='memories',
+            new=self.source, config=self.two_cabinets(), cabinet='memories',
             result=MEMORY)
-        self.assertEqual(command.status, 'Ingested 1 file | Transcribed 1 '
+        self.assertEqual(command.status, 'Transcribed 1 '
                          'file | Classified 1 file')
 
     def test_transcript_is_x_md(self):
@@ -389,14 +361,14 @@ class TestClassifyPrerequisites(ClassifyTestCase):
         self.assertNotIn('classify', read_sidecar(document)['results'])
 
     def test_transcription_failure_is_reported(self):
-        source = self.make('scan.pdf')
+        ingest(self.make('scan.pdf'), self.intake)
         with patch(EXTRACT) as e, \
                 patch(TRANSCRIBE, side_effect=APIError('nope')), \
                 self.patchout(), self.patcherr() as err, \
                 self.assertRaisesRegex(Filez4EvaError, '1 of 1 file'):
             app = Filez4EvaApp()
             app.config = ConfigHandler.fake(**self.config())
-            ClassifyCommand(app, path=str(source)).execute()
+            ClassifyCommand(app, documents=[STAMP]).execute()
         e.assert_not_called()
         err.seek(0)
         self.assertIn('Transcription failed: nope', err.read())
@@ -466,7 +438,7 @@ class TestClassifyResult(ClassifyTestCase):
     def test_transcribe_model_used_for_transcription(self):
         self.make('scan.pdf')
         _, _, _, e, t = self.run_command(
-            self.source, config=self.config(
+            new=self.source, config=self.config(
                 filez4eva_transcribe_model='claude-t',
                 filez4eva_classify_model='claude-c'))
         self.assertEqual(t.call_args.kwargs['model'], 'claude-t')
@@ -596,7 +568,7 @@ class TestClassifierInput(ClassifyTestCase):
 
     def test_name_and_source_from_ingest(self):
         source = self.make('My Receipt.PDF')
-        _, _, _, e, _ = self.run_command(source)
+        _, _, _, e, _ = self.run_command(new=source)
         text = e.call_args.args[0]
         self.assertIn('Original file name: My Receipt.PDF', text)
         self.assertIn('Source: (none recorded)', text)
@@ -633,10 +605,10 @@ class TestClassifierInput(ClassifyTestCase):
             ({'created': 12345, 'modified': ['x']}, None),
             ({'modified': '2026-13-45T00:00:00'}, None),
         ]
-        for ingest, line in cases:
-            with self.subTest(ingest=ingest):
-                self.assertEqual(file_date_line(ingest), line)
-                text = document_text('x', ingest)
+        for record, line in cases:
+            with self.subTest(ingest=record):
+                self.assertEqual(file_date_line(record), line)
+                text = document_text('x', record)
                 if line:
                     self.assertIn(f'\n{line}\n\nTranscript:', text)
                 else:
@@ -688,16 +660,6 @@ class TestClassifyAlreadyDone(ClassifyTestCase):
 class TestClassifyOnly(ClassifyTestCase):
     """AC 6: --only"""
 
-    def test_only_skips_files_not_ingested(self):
-        source = self.make('a.pdf')
-        out, command, err, e, t = self.run_command(self.source, only=True)
-        e.assert_not_called()
-        t.assert_not_called()
-        self.assertTrue(source.exists())
-        self.assertEqual(out, '')
-        self.assertIn(f'Skipped {source}: not ingested yet', err)
-        self.assertEqual(command.status, 'Skipped 1 file (not ingested)')
-
     def test_only_skips_documents_not_transcribed(self):
         document = self.make_document(transcript=None)
         out, command, err, e, t = self.run_command(only=True)
@@ -745,13 +707,13 @@ class TestClassifyFailures(ClassifyTestCase):
             if len(calls) == 2:
                 raise APIError('boom')
             return RESULT
-        out, err, code, e = self.run_app(self.config_text(), self.source,
-                                         extract=fake)
+        ingest_dir(self.source, self.intake)
+        out, err, code, e = self.run_app(self.config_text(), extract=fake)
         self.assertEqual(e.call_count, 3)
         self.assertEqual(code, 1)
         failed = self.intake / '20261025-140307-043.pdf'
-        self.assertIn(f"Failed to classify {self.source / 'b.pdf'} "
-                      f"(now {failed}): Classification failed: boom", err)
+        self.assertIn(f"Failed to classify {failed}: Classification failed: "
+                      "boom", err)
         self.assertIn('1 of 3 files failed to classify', err)
         self.assertEqual(out.splitlines(), [
             str(self.intake / f'{STAMP}.pdf'),
@@ -767,8 +729,8 @@ class TestClassifyFailures(ClassifyTestCase):
         self.assertEqual(command.status, 'Classified 1 file')
 
     def test_single_file_failure_exits_non_zero(self):
-        source = self.make('scan.pdf')
-        out, err, code, _ = self.run_app(self.config_text(), source,
+        ingest(self.make('scan.pdf'), self.intake)
+        out, err, code, _ = self.run_app(self.config_text(), STAMP,
                                          transcribe=APIError('nope'))
         self.assertEqual(code, 1)
         self.assertEqual(out, '')
@@ -803,8 +765,9 @@ class TestClassifyUseCase(ClassifyTestCase):
                   f"      target: {self.memories}\n"
                   f"      pattern: '{{event}}/{{date}}'\n"
                   f"      description: Family photos\n")
+        ingest_dir(self.source, self.intake)
         out, err, code, _ = self.run_app(
-            config, '-c', 'memories', self.source, result=MEMORY)
+            config, '-c', 'memories', result=MEMORY)
         self.assertEqual(code, 0)
         self.assertEqual(list(self.source.iterdir()), [])
         documents = [self.intake / f'{STAMP}.pdf',
@@ -822,12 +785,11 @@ class TestClassifyUseCase(ClassifyTestCase):
         self.assertEqual(self.intake_names(), sorted(names))
         originals = ['Scan 1.pdf', 'Scan 2.PDF', 'photo.jpg']
         self.assertEqual(plain(err).splitlines(), [
-            *[f'Ingesting {self.source / name}' for name in originals],
             *[f'Transcribing {d.name} ({name})'
               for d, name in zip(documents, originals)],
             *[f'Classifying {d.name} ({name})'
               for d, name in zip(documents, originals)],
-            'Ingested 3 files | Transcribed 3 files | Classified 3 files'])
+            'Transcribed 3 files | Classified 3 files'])
 
 
 class TestClassifyCabinets(ClassifyTestCase):
@@ -930,7 +892,7 @@ class TestClassifyCabinets(ClassifyTestCase):
             events.append(('model', fields))
             return MEMORY if 'event' in fields else RESULT
         out, command, err, e, t = self.run_command(
-            self.source, config=self.two_cabinets(), extract=fake,
+            new=self.source, config=self.two_cabinets(), extract=fake,
             answers=ask)
         names = ['accounts', 'memories']
         self.assertEqual(events, [
@@ -946,7 +908,7 @@ class TestClassifyCabinets(ClassifyTestCase):
                          'memories')
         self.assertEqual(read_sidecar(second)['results']['given']['cabinet'],
                          'accounts')
-        self.assertEqual(command.status, 'Ingested 2 files | Transcribed 2 '
+        self.assertEqual(command.status, 'Transcribed 2 '
                          'files | Classified 2 files')
 
     def test_prompt_rejects_an_unknown_name(self):
@@ -1100,16 +1062,15 @@ class TestClassifyOutput(ClassifyTestCase):
     """AC 12: one intake path per classified document"""
 
     def test_stdout_and_status_from_app(self):
-        source = self.make('scan.pdf')
-        out, err, code, _ = self.run_app(self.config_text(), source)
+        ingest(self.make('scan.pdf'), self.intake)
+        out, err, code, _ = self.run_app(self.config_text(), STAMP)
         self.assertEqual(code, 0)
         # stdout has only the result path; progress goes to stderr
         self.assertEqual(out, str(self.intake / f'{STAMP}.pdf'))
         self.assertEqual(plain(err).splitlines(), [
-            f'Ingesting {source}',
             f'Transcribing {STAMP}.pdf (scan.pdf)',
             f'Classifying {STAMP}.pdf (scan.pdf)',
-            'Ingested 1 file | Transcribed 1 file | Classified 1 file'])
+            'Transcribed 1 file | Classified 1 file'])
         self.assertNotIn('summary', out)
         out, err, code, e = self.run_app(self.config_text())
         e.assert_not_called()
@@ -1216,22 +1177,23 @@ class TestClassifySettings(ClassifyTestCase):
         self.assertEqual(e.call_args.kwargs['model'], DEFAULT_MODEL)
 
     def test_bad_doctypes_config_fails_before_any_file(self):
-        source = self.make('scan.pdf')
+        document = self.make_document(transcript=None)
         for doctypes in [['receipt'], {'two words': None}, {1: None},
                          {'receipt': 'text'},
                          {'receipt': {'description': 5}}]:
             with self.subTest(doctypes=doctypes), \
                     self.assertRaises(Filez4EvaError):
-                self.run_command(source, config=self.config(
+                self.run_command(STAMP, config=self.config(
                     filez4eva_doctypes=doctypes))
-            self.assertTrue(source.exists())
+            self.assertEqual(list(read_sidecar(document)['results']),
+                             ['ingest'])
 
     def test_bad_cabinets_config_fails_before_any_file(self):
-        source = self.make('scan.pdf')
+        document = self.make_document(transcript=None)
         with self.assertRaisesRegex(Filez4EvaError, 'must have a target'):
-            self.run_command(source, config=self.config(
+            self.run_command(STAMP, config=self.config(
                 filez4eva_cabinets={'a': {}}))
-        self.assertTrue(source.exists())
+        self.assertEqual(list(read_sidecar(document)['results']), ['ingest'])
 
     def test_empty_doctypes(self):
         self.assertEqual(list(load_doctypes(
@@ -1246,7 +1208,7 @@ class TestClassifyGivenData(ClassifyTestCase):
         for name in ['a.pdf', 'b.pdf', 'c.pdf']:
             self.make(name)
         out, command, _, e, _ = self.run_command(
-            self.source, config=self.two_cabinets(), cabinet='accounts',
+            new=self.source, config=self.two_cabinets(), cabinet='accounts',
             date='20240213',
             result={'data': {'account': 'amazon', 'part': 'receipt'},
                     'doctype': 'receipt', 'summary': 'A receipt'})
@@ -1271,7 +1233,7 @@ class TestClassifyGivenData(ClassifyTestCase):
                 'data': {'date': '20240213'}})
             self.assertEqual(results['classify']['data'], {
                 'date': '20240213', 'account': 'amazon', 'part': 'receipt'})
-        self.assertEqual(command.status, 'Ingested 3 files | Transcribed 3 '
+        self.assertEqual(command.status, 'Transcribed 3 '
                          'files | Classified 3 files')
 
     def test_given_value_wins_over_the_model(self):
@@ -1297,7 +1259,8 @@ class TestClassifyGivenData(ClassifyTestCase):
     def test_complete_data_needs_no_model(self):
         source = self.make('a.pdf')
         out, command, _, e, t = self.run_command(
-            source, date='20240213', field=['account=amazon', 'part=receipt'])
+            new=source, date='20240213',
+            field=['account=amazon', 'part=receipt'])
         t.assert_called_once()
         e.assert_not_called()
         document = self.intake / f'{STAMP}.pdf'
@@ -1309,7 +1272,7 @@ class TestClassifyGivenData(ClassifyTestCase):
                          {'at': AT, 'cabinet': 'default', 'data': data})
         self.assertEqual(results['review'], {
             'at': AT, 'input': True, 'cabinet': 'default', 'data': data})
-        self.assertEqual(command.status, 'Ingested 1 file | Transcribed 1 '
+        self.assertEqual(command.status, 'Transcribed 1 '
                          'file | Given 1 file')
         # #75: the record is accepted, so its learned values count once
         store = load_store(self.target)
@@ -1364,27 +1327,26 @@ class TestClassifyGivenData(ClassifyTestCase):
 
     def test_unknown_field_with_a_run_cabinet_fails_before_anything_moves(
             self):
-        source = self.make('a.pdf')
+        document = self.make_document(transcript=None)
         with self.assertRaisesRegex(Filez4EvaError,
                                     'Unknown field account for cabinet '
                                     'memories; known: event'):
-            self.run_command(source, config=self.two_cabinets(),
+            self.run_command(STAMP, config=self.two_cabinets(),
                              cabinet='memories', field=['account=amazon'])
-        self.assertTrue(source.is_file())
+        self.assertEqual(list(read_sidecar(document)['results']), ['ingest'])
 
     def test_unknown_field_fails_only_that_document(self):
         self.make('a.pdf')
         self.make('b.pdf')
         with self.assertRaisesRegex(Filez4EvaError,
                                     '1 of 2 files failed to classify'):
-            self.run_command(self.source, config=self.two_cabinets(),
+            self.run_command(new=self.source, config=self.two_cabinets(),
                              answers=['memories', 'accounts'],
                              field=['account=amazon'])
         first = self.intake / f'{STAMP}.pdf'
         second = self.intake / '20261025-140307-043.pdf'
-        self.assertIn(f'Failed to classify {self.source / "a.pdf"} (now '
-                      f'{first}): Unknown field account for cabinet '
-                      'memories; known: event', self.err)
+        self.assertIn(f'Failed to classify {first}: Unknown field account '
+                      'for cabinet memories; known: event', self.err)
         self.assertNotIn('given', read_sidecar(first)['results'])
         results = read_sidecar(second)['results']
         self.assertEqual(results['given']['data'], {'account': 'amazon'})
@@ -1429,9 +1391,9 @@ class TestClassifyGivenData(ClassifyTestCase):
                       'classified with date 20261002', self.err)
         result_without_date = result(date='DROP')
         other = self.make_document('20261025-140307-099.pdf')
-        self.run_command(ingested=[other.name], result=result_without_date)
+        self.run_command(other.name, result=result_without_date)
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(ingested=[other.name], date='20240213')
+            self.run_command(other.name, date='20240213')
         self.assertIn(f'Date 20240213 given, but {other.name} is already '
                       'classified', self.err)
         self.assertNotIn('classified with', self.err)
@@ -1453,7 +1415,7 @@ class TestClassifyTextDocuments(ClassifyTestCase):
     def test_new_text_file_is_classified_from_its_text(self):
         content = '---\ntitle: kept\n---\n# Order\n\nUSB hub\n'
         source = self.make('order.md', content)
-        _, command, _, e, t = self.run_command(source)
+        _, command, _, e, t = self.run_command(new=source)
         document = self.intake / f'{STAMP}.md'
         t.assert_not_called()
         self.assertTrue(e.call_args.args[0].endswith(
@@ -1462,7 +1424,7 @@ class TestClassifyTextDocuments(ClassifyTestCase):
                          [f'{STAMP}.md', f'{STAMP}.md.yml'])
         self.assertIn('classify', read_sidecar(document)['results'])
         self.assertEqual(command.status,
-                         'Ingested 1 file | Not transcribed 1 file (text) '
+                         'Not transcribed 1 file (text) '
                          '| Classified 1 file')
 
     def test_stale_transcript_is_ignored(self):

@@ -7,19 +7,18 @@ filez4eva review
 ```
 
 `review` works on documents in the [intake](configuration.md#intake), selected as in
-[Which documents, in what order](pipeline.md#which-documents-in-what-order): the new
-files given as the path, the documents already in the intake (no path), or
-the ones named with `--ingested`. Every document that needs it is
-[transcribed](transcribe.md) first, in one batch (new files are
-[ingested](ingest.md) before that). Then the documents come one at a
+[Which documents, in what order](pipeline.md#which-documents-in-what-order): the
+documents in the intake (no IDs), or the ones named by ID (new files go
+through [`ingest`](ingest.md) first). Every document that needs it is
+[transcribed](transcribe.md) first, in one batch. Then the documents come one at a
 time: each is [classified](classify.md) if it hasn't been, then
 reviewed, before the next one; its cabinet is chosen before it is
 classified, as for `classify` (`--cabinet NAME` or `-c NAME` is accepted
 here too, as are `--date`, `--field` and a record on stdin; see
-[Given data](given-data.md)). With no path, the documents already classified come first. So
-the usual flow is `filez4eva classify -c NAME ~/Scans` (unattended), then
-`filez4eva review`; to review just one document, give
-`filez4eva review --ingested NAME`.
+[Given data](given-data.md)). With no IDs, the documents already classified come first. So
+the usual flow is `filez4eva ingest ~/Scans`, then
+`filez4eva classify -c NAME` (unattended), then `filez4eva review`; to
+review just one document, give its ID: `filez4eva review 20261025-140307-042`.
 
 For each document, `review` shows a heading with its name and original
 name (e.g. `Reviewing 20261025-140307-042.pdf (Scan 10.14.03.pdf)`), then the
@@ -99,9 +98,9 @@ Other rules:
 - With [complete given data](given-data.md) (the cabinet and every field),
   a document isn't classified or shown: the record is saved as
   `results.review` with `input: true`, and counted as `Given`.
-- `--only` reviews only documents that are already ingested, transcribed
-  and classified; nothing is ingested, transcribed or classified. Any other
-  file is left as it is, with a note on stderr
+- `--only` reviews only documents that are already transcribed and
+  classified; nothing is transcribed or classified. Any other document is
+  left as it is, with a note on stderr
   (e.g. `Skipped FILE: not classified yet`), and counted in the status, e.g.
   `Skipped 1 file (not classified)`.
 - If a document fails (an earlier stage fails, its `results.classify` can't

@@ -1,9 +1,8 @@
 """Shared logic for the stage commands (transcribe, classify, review and
-stow): which documents a run works on (new files from a path, the
-documents already in the intake, or the ones named with --ingested), the
-order of work (ingest, then a transcribe batch, then a per-file cycle
-through the later stages), the `results` in each document's X.yml
-sidecar, and per-file errors."""
+stow): which documents a run works on (the documents in the intake, or
+the ones named by ID), the order of work (a transcribe batch, then a
+per-file cycle through the later stages), the `results` in each
+document's X.yml sidecar, and per-file errors."""
 
 from pathlib import Path
 from textwrap import fill
@@ -15,8 +14,9 @@ from wizlib.ui.shell_ui import Emphasis
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
 from filez4eva.command.ingest_command import (
-    files, in_intake, ingest_file, intake_dir, intake_path, is_ingested,
-    sidecar_path, top_level_documents, write_sidecar)
+    files, intake_dir, intake_path, sidecar_path, top_level_documents,
+    write_sidecar)
+from filez4eva.documents import Documents
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import DATE_FIELD, FIELD_NAME, Field, check_value
 
@@ -50,56 +50,13 @@ GIVEN_DONE = 'Given'
 # Line width of the generated paragraphs of `filez4eva COMMAND --help`
 HELP_WIDTH = 68
 
-# How to point a stage command at documents already in the intake
-INTAKE_HINT = ("to work on documents already in the intake, give no path "
-               "(all of them) or --ingested NAME")
 
-
-def resolve_path(arg: str, intake: Path) -> Path:
-    """Return the path given to a stage command, expanded and absolute but
-    not resolved, so messages and output name files the way the user and
-    the configuration do (on macOS, for example, /var is a link to
-    /private/var). A path is for new files only. Only the check below
-    resolves the path in full (symbolic links and '..'), so a link into the
-    intake is seen for what it is. Raises Filez4EvaError if the path doesn't
-    exist, or if it is the intake, a file in it, or anything under it."""
-    path = Path(arg).expanduser().absolute()
-    if not path.exists():
-        raise Filez4EvaError(f"{path} must exist")
-    if path.resolve().is_relative_to(intake.resolve()):
-        raise Filez4EvaError(
-            f"{path} is in the intake {intake}; a path is for new files "
-            f"only: {INTAKE_HINT}")
-    return path
-
-
-def new_files(path: Path, intake: Path) -> list:
-    """Return the new files for a path outside the intake, in name order,
-    listed once before anything moves: a file on its own, or the non-hidden
-    regular files at the top level of a directory (subdirectories, hidden
-    files and symbolic links are left alone)"""
-    if not path.is_dir():
-        return [path]
-    return top_level_documents(path, intake)[1]
-
-
-def find_ingested(name: str, intake: Path, flag: str = '--ingested') -> Path:
-    """Return the document in the intake named by --ingested (or another
-    flag, e.g. review's --again, named in the error): a file name in the
-    intake, or a path to it. Raises Filez4EvaError if it isn't a document
-    ingested in the intake (a non-hidden regular file directly in the
-    intake, with its X.yml sidecar)."""
-    given = Path(name).expanduser()
-    if len(given.parts) == 1 and not given.is_absolute():
-        path = intake / given
-    else:
-        path = given.absolute()
-    if path.name.startswith('.') or path.is_symlink() \
-            or not in_intake(path, intake) or not is_ingested(path):
-        raise Filez4EvaError(
-            f"{flag} {name}: not a document ingested in the intake "
-            f"{intake}")
-    return intake / path.name
+def stowed_error(document) -> Filez4EvaError:
+    """The error for a stowed document named to a stage command, which
+    works on documents in the intake only"""
+    return Filez4EvaError(
+        f"{document.id} is stowed (its sidecar is {document.sidecar}); "
+        f"`filez4eva unstow {document.id}` takes it back out")
 
 
 def load_sidecar(path: Path) -> dict:
@@ -287,13 +244,10 @@ class StageCommand(Filez4EvaCommand):
     # with its earlier commands (stow's review).
     untranscribable: frozenset = frozenset()
 
-    # New files: a file or directory outside the intake. None for documents
-    # already in the intake.
-    path: str = None
-
-    # Names (or paths) of documents in the intake to work on, in order, from
-    # repeated --ingested flags
-    ingested: list = None
+    # The documents named on the command line (each an ID, a name in the
+    # intake, or a path; see Documents.find), to work on in the order given.
+    # None or empty for every document in the intake.
+    documents: list = None
 
     # The document whose saved review is re-opened (review --again), set
     # by select; the run treats it as not reviewed yet (see outstanding)
@@ -323,13 +277,16 @@ class StageCommand(Filez4EvaCommand):
         """The part of `filez4eva COMMAND --help` on which documents a run
         works on and in what order, shared by the stage commands"""
         paragraphs = [
-            "Which documents: given a path (a file, or a directory, top "
-            "level only), the new files there, which are ingested first; "
-            "a path in the intake is an error. With no path, the documents "
-            "already in the intake; nothing is ingested, and a file there "
-            "without an X.yml sidecar is left alone with a note. With "
-            "--ingested NAME (repeatable), just those documents in the "
-            "intake, in the order given."]
+            "Which documents: given IDs, just those documents in the "
+            "intake, in the order given. An ID is the stamp at the start "
+            "of a document's name in the intake (e.g. 20261025-140307-042 "
+            "for 20261025-140307-042.pdf); its name there, its "
+            "transcript's or its sidecar's, or a path to any of those, "
+            "will do too. With no IDs, the documents in the intake; a "
+            "file there without an X.yml sidecar is left alone with a "
+            "note. New files go through `filez4eva ingest PATH` first. A "
+            "stowed document is an error: `filez4eva unstow ID` takes it "
+            "back out."]
         if cls.stage != BATCH_STAGE:
             paragraphs.append(
                 "Cabinet: each document's cabinet is chosen before it is "
@@ -359,7 +316,7 @@ class StageCommand(Filez4EvaCommand):
                 "in one batch. Then the documents are taken one at a time "
                 f"through the remaining stages ({', '.join(later)}), each "
                 "one finishing before the next one starts. "
-                "With no path, the most advanced documents come first (the "
+                "With no IDs, the most advanced documents come first (the "
                 "latest stage they've had, then name order).")
         if cls.manual_ok:
             paragraphs.append(
@@ -395,11 +352,6 @@ class StageCommand(Filez4EvaCommand):
             help="act only on documents that have had every earlier stage "
             f"({earlier}); skip the rest instead of running the missing "
             "stages")
-        parser.add_argument(
-            '--ingested', action='append', metavar='NAME',
-            help="work on this document already in the intake (its file "
-            "name there, or a path to it) and no other (repeatable; taken "
-            "in the order given; not with a path)")
         if cls.stage != BATCH_STAGE:
             parser.add_argument(
                 '--cabinet', '-c', metavar='NAME',
@@ -421,17 +373,13 @@ class StageCommand(Filez4EvaCommand):
                 "field prompts, which start blank (or with the given "
                 "values), then confirm it at the review menu")
         parser.add_argument(
-            'path', nargs='?',
-            help="new files: a file, or a directory (top level only), "
-            "outside the intake; they are ingested first. Default: the "
-            "documents already in the intake")
+            'documents', nargs='*', metavar='ID',
+            help="a document in the intake: its ID, its name there, its "
+            "transcript's or sidecar's, or a path to any of those (taken in "
+            "the order given). Default: every document in the intake")
 
     def handle_vals(self):
         super().handle_vals()
-        if self.path and self.ingested:
-            raise Filez4EvaError(
-                "--ingested names documents already in the intake; it "
-                "can't be combined with a path (new files)")
         # Check the intake setting before any file is touched
         intake_path(self.app.config)
         if self.stage != BATCH_STAGE:
@@ -719,21 +667,13 @@ class StageCommand(Filez4EvaCommand):
     def select(self, intake: Path) -> tuple:
         """Return (documents, message): the documents the run works on,
         listed before anything moves, and what to say if there are none.
-        With --ingested, the named documents in the order given; with a
-        path, the new files there, in name order; otherwise the documents
-        already in the intake, in name order, with a note on stderr for
-        each file there that isn't ingested (it is left alone)."""
-        if self.ingested:
-            todo = []
-            for name in self.ingested:
-                document = find_ingested(name, intake)
-                if document not in todo:
-                    todo.append(document)
-            return todo, None
-        if self.path:
-            path = resolve_path(self.path, intake)
-            return new_files(path, intake), \
-                f"Nothing to {self.name}: no files in {path}"
+        With documents named, those documents in the order given, each
+        once; otherwise the documents in the intake, in name order, with a
+        note on stderr for each file there that isn't ingested (it is left
+        alone). Raises Filez4EvaError, before anything moves, if a named
+        document can't be found (see Documents.find) or is stowed."""
+        if self.documents:
+            return self.named(intake, self.documents), None
         todo, strays = top_level_documents(intake, intake)
         for stray in strays:
             self.app.ui.send(
@@ -743,9 +683,21 @@ class StageCommand(Filez4EvaCommand):
             else 'the intake is empty'
         return todo, f"Nothing to {self.name}: {reason}"
 
+    @staticmethod
+    def named(intake: Path, args: list) -> list:
+        """The documents in the intake that the arguments name, in the
+        order given, each once, as paths in the intake. Every argument is
+        looked up before any is used. Raises Filez4EvaError if one can't be
+        found, or names a stowed document."""
+        documents = Documents(intake).find_all(args)
+        for document in documents:
+            if document.stowed:
+                raise stowed_error(document)
+        return [document.path(intake) for document in documents]
+
     def skip(self, document: Path, reason: str):
         """Leave a document alone under --only, with a note on stderr.
-        reason is the earlier stage it lacks, e.g. 'ingested'."""
+        reason is the earlier stage it lacks, e.g. 'transcribed'."""
         self.skipped[reason] = self.skipped.get(reason, 0) + 1
         self.app.ui.send(f"Skipped {document}: not {reason} yet",
                          Emphasis.INFO)
@@ -769,24 +721,6 @@ class StageCommand(Filez4EvaCommand):
             return {stage: result for stage, result in results.items()
                     if stage != 'review'}
         return results
-
-    def ingest_all(self, work: list, intake: Path) -> list:
-        """Ingest every new file (under --only, skip them all instead).
-        Return the entries that are now in the intake."""
-        kept = []
-        for entry in work:
-            if self.only:
-                self.skip(entry[0], 'ingested')
-                continue
-            self.app.ui.send(f"Ingesting {entry[0]}", Emphasis.INFO)
-            try:
-                entry[1] = ingest_file(entry[0], intake, {})
-            except (Filez4EvaError, OSError) as error:
-                self.fail(entry, error)
-                continue
-            self.counts['Ingested'] += 1
-            kept.append(entry)
-        return kept
 
     def transcribe_all(self, work: list, transcriber, lines: list) -> list:
         """The transcribe batch: transcribe every document that still needs
@@ -836,11 +770,10 @@ class StageCommand(Filez4EvaCommand):
         return kept
 
     def order(self, work: list) -> list:
-        """The order of the per-file cycle: as given for --ingested, name
-        order for new files, and for the documents in the intake the most
-        advanced first (by the latest stage they've had), in name order
-        within each group"""
-        if self.ingested or self.path:
+        """The order of the per-file cycle: as given for documents named
+        on the command line, and otherwise the most advanced first (by the
+        latest stage they've had), in name order within each group"""
+        if self.documents:
             return work
         return sorted(work, key=lambda entry: (-progress(entry[1]),
                                                entry[1].name))
@@ -920,8 +853,8 @@ class StageCommand(Filez4EvaCommand):
                 self.fail(entry, error)
 
     def run(self) -> str:
-        """Run the stage on the selected documents (see select): ingest the
-        new files, transcribe every document that needs it, then take each
+        """Run the stage on the selected documents (see select): transcribe
+        every document that needs it, then take each
         document in turn through the remaining stages up to this one (see
         cycle). If there is nothing to do, say so in the status. Set the
         status and return the lines from act. If any document fails, it is
@@ -954,7 +887,7 @@ class StageCommand(Filez4EvaCommand):
             return ''
         # With given data (--cabinet included), every document is checked
         # against it, even when there is nothing else to do
-        if not self.path and not self.provided('cabinet') \
+        if not self.provided('cabinet') \
                 and not self.given_data and self.reopened is None:
             done = sum(has_stage(document, self.stage) for document in todo)
             if done == len(todo):
@@ -963,7 +896,7 @@ class StageCommand(Filez4EvaCommand):
                 return ''
         transcriber = self if self.stage == BATCH_STAGE else next(
             (c for c in earlier if c.stage == BATCH_STAGE), None)
-        self.counts = {'Ingested': 0}
+        self.counts = {}
         for command in earlier + [self]:
             # Documents recorded from complete given data come before the
             # stages that record stands in for
@@ -981,8 +914,6 @@ class StageCommand(Filez4EvaCommand):
         # [document as selected, its current path]
         work = [[document, document] for document in todo]
         stopped = False
-        if self.path:
-            work = self.ingest_all(work, intake)
         work = self.transcribe_all(work, transcriber, lines)
         if transcriber is not self:
             try:

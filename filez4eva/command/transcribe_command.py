@@ -290,8 +290,8 @@ def transcribe_file(path: Path, model: str, api_key=None) -> tuple:
 
 
 class TranscribeCommand(StageCommand):
-    """Transcribe new files (ingesting them first), the documents already in
-    the intake, or the ones named with --ingested, to Markdown with Claude.
+    """Transcribe the documents in the intake, or the ones named by ID, to
+    Markdown with Claude.
     Writes X.md next to each document X in the intake and records
     results.transcribe in X.yml. A text document is its own transcript: no
     model call and no X.md, just results.transcribe with `raw: true`."""

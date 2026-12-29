@@ -3,14 +3,16 @@
 ## Reviewing a document again
 
 To change the record of a document that was already reviewed but is still
-in the intake (not stowed yet), re-open its review by name:
+in the intake (not stowed yet), re-open its review by ID:
 
 ```bash
-filez4eva review --again 20261025-140307-042.pdf
+filez4eva review --again 20261025-140307-042
 ```
 
-`NAME` is the document's file name in the intake, or a path to it, as for
-`--ingested`. The document is shown as if it had never been reviewed: the
+`ID` is any form of the document's ID (its ID, its name in the intake, its
+transcript's or sidecar's, or a path to any of those; see
+[Which documents, in what order](pipeline.md#which-documents-in-what-order)).
+The document is shown as if it had never been reviewed: the
 proposed record from `results.classify` (with the [given](given-data.md)
 values marked), then the usual menu (confirm, update, redo, skip, preview,
 delete, quit). A document that was never classified (e.g. one reviewed with
@@ -26,14 +28,14 @@ values), as in [Filing without the AI](#filing-without-the-ai).
 - The old review is kept until the new one is saved: quit, skip, empty
   input at a prompt or Ctrl-C leave the old `results.review` in place (and,
   unless you chose redo, the sidecar as it was).
-- `--again` works on that one document only and always needs a `NAME`; it
-  never re-opens the whole intake. It can't be combined with a path,
-  `--ingested`, `--only` or given data (`--cabinet`, `--date`, `--field` or
-  a record on stdin); change the values at the menu instead.
-- A `NAME` that isn't a document in the intake (e.g. one already stowed),
-  or a document with no saved review, is an error and nothing changes
-  (review a document with no review with `--ingested NAME`). To re-open a
-  stowed document, [unstow](#undoing-a-stow) it first.
+- `--again` works on that one document only and always needs an `ID`; it
+  never re-opens the whole intake. It can't be combined with other IDs,
+  `--only` or given data (`--cabinet`, `--date`, `--field` or a record on
+  stdin); change the values at the menu instead.
+- An `ID` that isn't a document in the intake, or a document with no saved
+  review, is an error and nothing changes (review a document with no review
+  with `filez4eva review ID`). A stowed document is an error too: to
+  re-open it, [unstow](#undoing-a-stow) it first.
 - The [learned values](learned-values.md) of the new record are recorded when
   it is saved, as for any review.
 
@@ -49,8 +51,8 @@ review, and every `stow` fails it the same way. To give it a free
 destination, re-open its review and change the values (e.g. the part):
 
 ```bash
-filez4eva review --again 20261025-140307-042.pdf   # (u)pdate the values
-filez4eva stow --ingested 20261025-140307-042.pdf  # stowed, no questions
+filez4eva review --again 20261025-140307-042   # (u)pdate the values
+filez4eva stow 20261025-140307-042             # stowed, no questions
 ```
 
 `stow` then stows it with the new record, without reviewing it again.
@@ -59,15 +61,36 @@ filez4eva stow --ingested 20261025-140307-042.pdf  # stowed, no questions
 
 If a document was stowed with the wrong values (a wrong date, account or
 title, so the file and its transcript have the wrong name, or are in the
-wrong folder or cabinet), undo the stow by naming where it went:
+wrong folder or cabinet), undo the stow by naming the document by its ID:
 
 ```bash
-filez4eva unstow ~/Dropbox/accounts/2026/amazon/20261002-receipt.pdf
+filez4eva unstow 20261025-140307-042
 ```
 
-`PATH` is where the file was stowed, or where its transcript was stowed
-(e.g. `.../20261002-receipt.pdf.md`); either one names the document. It is
-put back in the intake as it was just before it was stowed:
+or by where it went:
+
+```bash
+filez4eva unstow --stowed ~/Dropbox/accounts/2026/amazon/20261002-receipt.pdf
+```
+
+An `ID` is any form of a stowed document's ID: its ID, its name in the
+intake, its transcript's or sidecar's, or a path to its sidecar in
+`<intake>/archive/` (see
+[Which documents, in what order](pipeline.md#which-documents-in-what-order)).
+`--stowed` takes one or more paths where a document, or its transcript
+(e.g. `.../20261002-receipt.pdf.md`), was stowed, so a shell glob works:
+
+```bash
+filez4eva unstow --stowed ~/Dropbox/accounts/2026/amazon/*.pdf
+```
+
+IDs and `--stowed` can be combined (give the IDs first: everything after
+`--stowed` is taken as a path), and a document named twice, in any form,
+counts once. `unstow` with no documents named is an error: it never
+unstows everything.
+
+Each document named is put back in the intake as it was just before it was
+stowed:
 
 - the file moves back to the intake under its name there (e.g.
   `20261025-140307-042.pdf`), and its transcript `X.md` with it (a
@@ -80,19 +103,18 @@ put back in the intake as it was just before it was stowed:
   [learned values](learned-values.md) are taken back out: a value only this
   document used is removed, and a value others used too counts one less.
 
-The document's name in the intake is printed on stdout (and, on stderr,
-`Unstowed PATH to` its path in the intake). Folders left empty where the
-file was stowed are left alone.
+Each document's name in the intake is printed on stdout, one per line (and,
+on stderr, `Unstowed PATH to` its path in the intake). Folders left empty
+where the files were stowed are left alone.
 
 ### Re-filing a document stowed with the wrong values
 
 Unstow it, re-open its review and correct the values, then stow it again:
 
 ```bash
-filez4eva unstow ~/Dropbox/accounts/2026/amazon/20261002-receipt.pdf
-# prints 20261025-140307-042.pdf
-filez4eva review --again 20261025-140307-042.pdf   # (u)pdate the values
-filez4eva stow --ingested 20261025-140307-042.pdf  # stowed, no questions
+filez4eva unstow 20261025-140307-042           # prints 20261025-140307-042.pdf
+filez4eva review --again 20261025-140307-042   # (u)pdate the values
+filez4eva stow 20261025-140307-042             # stowed, no questions
 ```
 
 The file and its transcript end up at the corrected destination, nothing is
@@ -103,14 +125,17 @@ See [Reviewing a document again](#reviewing-a-document-again).
 
 ### When unstow refuses
 
-`unstow` is all or nothing: on any of these it exits with an error and
-changes nothing (files, sidecars and the learned values are left as they
-were):
+`unstow` is all or nothing for the whole run: if any document named can't
+be unstowed, it exits with an error naming it and changes nothing for any
+document (files, sidecars and the learned values are left as they were).
+That happens when:
 
-- No sidecar in `<intake>/archive/` records `PATH` as stowed: e.g. a
-  mistyped path, or a document stowed before sidecars were archived (or
-  whose sidecar was removed), which can't be unstowed.
-- More than one archived sidecar records `PATH`.
+- An ID matches no document, or more than one, or names a document that
+  isn't stowed (it is in the intake).
+- No sidecar in `<intake>/archive/` records a `--stowed` path as stowed:
+  e.g. a mistyped path, or a document stowed before sidecars were archived
+  (or whose sidecar was removed), which can't be unstowed. Or more than one
+  archived sidecar records it.
 - The file or its transcript isn't where the sidecar says it was stowed,
   e.g. it was renamed or moved by hand afterwards. `unstow` can't recover
   it; move it back by hand.
@@ -120,7 +145,8 @@ were):
   stowed file (its target changed), or the learned values file can't be
   read.
 
-`unstow` takes one `PATH` per run.
+If something fails part way (e.g. a disk error), the documents already
+moved are moved back, so nothing is left half done.
 
 ## Filing without the AI
 
@@ -129,17 +155,18 @@ skips transcription and classification and goes straight to the field
 prompts:
 
 ```bash
-filez4eva stow --manual -c accounts ~/Desktop/bill.pdf
+filez4eva ingest ~/Desktop/bill.pdf                  # prints its path in the intake
+filez4eva stow --manual -c accounts 20261025-140307-042
 ```
 
-This ingests the file, prompts for each field of the `accounts` cabinet
+`stow` prompts for each field of the `accounts` cabinet
 (as [update](review.md) does, but with blank prompts), shows the
 record and the review menu, and on confirm stows the file. No model is
 called and no API key is needed, so any file type will do (e.g. a `.zip`
 that can't be transcribed).
 
-- **Which documents:** the same as without the flag: a path (new files),
-  the documents in the intake, or `--ingested NAME`.
+- **Which documents:** the same as without the flag: the documents in the
+  intake, or the ones named by ID.
 - **Cabinet:** chosen as usual: the one already saved for the document,
   `-c NAME`, the only cabinet, or a `Cabinet:` prompt.
 - **Prompts:** every field starts blank, except values
@@ -158,7 +185,7 @@ that can't be transcribed).
   `results.review` in its sidecar (and the [learned values](learned-values.md)
   recorded), no `results.classify` and no transcript. `review --manual`
   doesn't stow; a later `stow` (or `stow --only`) stows it without prompts
-  and without transcribing it. A later `transcribe --ingested NAME` can
+  and without transcribing it. A later `transcribe ID` can
   still transcribe it before it is stowed.
 
 `transcribe` and `classify` don't take `--manual`.
