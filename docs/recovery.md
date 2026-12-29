@@ -2,8 +2,10 @@
 
 ## Reviewing a document again
 
-To change the record of a document that was already reviewed but is still
-in the intake (not stowed yet), name it to `review`:
+To change the record of a document that was already reviewed, name it to
+`review`. This section is about a document still in the intake (not
+stowed yet); for one already stowed, see
+[Re-filing a document stowed with the wrong values](#re-filing-a-document-stowed-with-the-wrong-values).
 
 ```bash
 filez4eva review 20261025-140307-042
@@ -38,10 +40,10 @@ values), as in [Filing without the AI](#filing-without-the-ai).
   at the menu instead. Complete given data never skips the menu for it.
 - `review` with no IDs never re-opens anything: it leaves reviewed
   documents alone (`Nothing to review (1 file already reviewed)`).
-- An `ID` that isn't a document in the intake is an error and nothing
-  changes. A stowed document is an error too: to re-open it,
-  [unstow](#undoing-a-stow) it first. A document with no review yet is
-  reviewed as usual.
+- An `ID` that matches no document is an error and nothing changes. A
+  stowed document is taken out of storage and re-filed (see
+  [Re-filing a document stowed with the wrong values](#re-filing-a-document-stowed-with-the-wrong-values)).
+  A document with no review yet is reviewed as usual.
 - The [learned values](learned-values.md) of the new record are recorded when
   it is saved, as for any review.
 
@@ -65,11 +67,75 @@ The document is stowed with the new record as soon as you confirm it. If
 that stow fails too, `filez4eva stow 20261025-140307-042` tries again later
 without reviewing it again.
 
-## Undoing a stow
+## Re-filing a document stowed with the wrong values
 
 If a document was stowed with the wrong values (a wrong date, account or
 title, so the file and its transcript have the wrong name, or are in the
-wrong folder or cabinet), undo the stow by naming the document by its ID:
+wrong folder or cabinet), name it to `review`, by its ID or by where it
+went:
+
+```bash
+filez4eva review 20261025-140307-042
+filez4eva review --stowed ~/Dropbox/accounts/2026/amazon/20261002-receipt.pdf
+```
+
+That's the one command: the document is taken back out of storage (as
+`unstow` does), its review is re-opened with the usual menu (update the
+values; redo to change the cabinet), and it is stowed again as soon as you
+confirm, where the corrected record says. Afterwards:
+
+- the file and its transcript are at the corrected destination, and
+  nothing is left at the old one (folders left empty there stay, as with
+  `unstow`);
+- the sidecar is archived again in `<intake>/archive/`, with the new
+  review and `results.stow`;
+- the [learned values](learned-values.md) count the corrected record only,
+  as if the document had only ever been reviewed with it.
+
+If the record you confirm gives the same destination (e.g. you confirm it
+unchanged), the document ends up where it was; that's no
+`File already exists` error. `filez4eva stow ID` stows a stowed document
+again with the record it has, where it was.
+
+Any stage command works this way on a stowed document, redoing it from
+its stage and every later one: `classify ID` classifies it again (with its
+saved cabinet and given data), then re-opens its review and stows it;
+`transcribe ID` transcribes it again first. Name documents as for
+[unstow](#undoing-a-stow): any form of the ID, or `--stowed PATH` with one
+or more paths where a document or its transcript was stowed (so a shell
+glob works). IDs and `--stowed` can be combined, stowed documents can be
+mixed with documents in the intake in one run, and a document named twice
+counts once. A stage command with no documents named never picks up
+stowed documents.
+
+**If it isn't stowed again, nothing changes for it.** Quit, skip, empty
+input at a prompt, Ctrl-C, or a failure at any stage (stow included, e.g.
+another file already at the new destination) leaves the document stowed
+where it was, saying `Left ID stowed at PATH` on stderr: its file and
+transcript (with its old text, if it was transcribed again), its archived
+sidecar (the old review and transcript record) and the learned values are
+as they were before the run. Quit ends the run (every stowed document not
+stowed again yet goes back); after a skip or a failure, the run carries on
+with the next document. Delete is refused for a stowed document: skip or
+quit leaves it stowed.
+
+**A run that can't stow it again is refused for that document** before it
+is touched, and nothing changes for it: `--through` a stage before stow
+(e.g. `review --through review ID`), or a run with no terminal when the
+document needs a review (any stage command but `stow`). The message says
+`filez4eva unstow ID` takes it out of storage instead. The rest of the run
+carries on. As with `unstow`, the document also fails, unchanged, if its
+files aren't where its archived sidecar says, or its name is taken in the
+intake. An ID or `--stowed` path that matches no document, or more than
+one, is an error before anything moves for any document.
+
+## Undoing a stow
+
+`unstow` is the plain undo: it takes stowed documents back out of storage
+and leaves them in the intake, reviewed, to file later. (To correct a
+stowed document's values and file it again, you don't need it: see
+[Re-filing a document stowed with the wrong values](#re-filing-a-document-stowed-with-the-wrong-values).)
+Name each document by its ID:
 
 ```bash
 filez4eva unstow 20261025-140307-042
@@ -114,22 +180,6 @@ stowed:
 Each document's name in the intake is printed on stdout, one per line (and,
 on stderr, `Unstowed PATH to` its path in the intake). Folders left empty
 where the files were stowed are left alone.
-
-### Re-filing a document stowed with the wrong values
-
-Unstow it, then re-open its review and correct the values; it is stowed
-again as soon as you confirm:
-
-```bash
-filez4eva unstow 20261025-140307-042   # prints 20261025-140307-042.pdf
-filez4eva review 20261025-140307-042   # (u)pdate the values; stowed
-```
-
-The file and its transcript end up at the corrected destination, nothing is
-left at the old one, the sidecar is archived again, and the learned values
-count the corrected record only, as if the document had only ever been
-reviewed with it. To change the cabinet, choose redo at the review menu.
-See [Reviewing a document again](#reviewing-a-document-again).
 
 ### When unstow refuses
 

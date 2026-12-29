@@ -1386,9 +1386,11 @@ class TestReviewAgain(ReviewTestCase):
         archive.mkdir()
         sidecar = archive / f'{SECOND}.pdf.yml'
         sidecar.write_text('results: {}')
+        # #118: a stowed document is redone, if its archived sidecar
+        # records where it was stowed
         with self.assertRaisesRegex(
-                Filez4EvaError, f'{SECOND} is stowed .*`filez4eva '
-                f'unstow {SECOND}` takes it back out'):
+                Filez4EvaError, f"{SECOND} can't be redone: its sidecar "
+                f"{sidecar} can't be read or records no stow location"):
             self.run_command(path=SECOND)
 
     def test_recorded_from_given_data_is_classified_first(self):

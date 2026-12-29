@@ -21,16 +21,30 @@ ingest command:
 
 The other stage commands (`transcribe`, `classify`, `review` and `stow`)
 all take (see [Which documents, in what order](pipeline.md#which-documents-in-what-order)):
-- `ID ...`: Zero or more documents in the intake, worked on in the order
-  given, each carried on from the command's stage (done again if it's
-  done). Each can be the document's ID (e.g. `20261025-140307-042`), its
-  name in the intake (`20261025-140307-042.pdf`), its transcript's
+- `ID ...`: Zero or more documents, in the intake or stowed, worked on
+  in the order given, each carried on from the command's stage (done
+  again if it's done). Each can be the document's ID (e.g.
+  `20261025-140307-042`), its name in the intake
+  (`20261025-140307-042.pdf`), its transcript's
   (`20261025-140307-042.pdf.md`) or its sidecar's
-  (`20261025-140307-042.pdf.yml`), or a path to any of those. Without any,
-  every document in the intake that doesn't have the command's stage yet
-  (for `stow`, every document in the intake). New files go through
-  [`ingest`](ingest.md) first; a stowed document is an error
-  (`filez4eva unstow ID` takes it back out).
+  (`20261025-140307-042.pdf.yml`), or a path to any of those (in the
+  intake, or in `<intake>/archive/` for a stowed one). Without any (and
+  no `--stowed`), every document in the intake that doesn't have the
+  command's stage yet (for `stow`, every document in the intake); stowed
+  documents are never picked up. New files go through
+  [`ingest`](ingest.md) first.
+- `--stowed PATH ...`: Stowed documents, by where the document or its
+  transcript was stowed; one or more, so a shell glob works, as for
+  `unstow`. Can be combined with IDs, given before `--stowed`.
+
+A stowed document named either way is taken back out of storage, redone
+from the command's stage, and stowed again where its new record says, all
+in one run, e.g. `filez4eva review --stowed ~/Filed/2026/amazon/20261002-receipt.pdf`
+to correct its values. If it isn't stowed again (quit, skip, Ctrl-C or a
+failure), it stays where it was, as it was. A run that can't stow it again
+(`--through` a stage before stow, or no terminal when it needs a review)
+fails it before it is touched. See
+[Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values).
 
 Every stage command, `ingest` included, also takes:
 - `--through STAGE`: Stop each document after STAGE (`ingest`,
@@ -58,13 +72,16 @@ A run with no terminal stops before review (see
 [No terminal, no review](pipeline.md#no-terminal-no-review)).
 
 `review ID` re-opens a document's saved review (see
-[Reviewing a document again](recovery.md#reviewing-a-document-again)).
+[Reviewing a document again](recovery.md#reviewing-a-document-again)),
+and re-files a stowed document.
 The old `review --again ID` and `--only` are gone; see
 [Upgrading from version 6](upgrading.md#upgrading-from-version-6).
 
-unstow command (see [Undoing a stow](recovery.md#undoing-a-stow)); each
-document named goes back to the intake, reviewed, all or nothing for the
-run, and at least one must be named:
+unstow command, the plain undo of a stow (see
+[Undoing a stow](recovery.md#undoing-a-stow); to correct a stowed
+document and file it again, name it to `review` instead); each document
+named goes back to the intake, reviewed, all or nothing for the run, and
+at least one must be named:
 - `ID ...`: Stowed documents, by ID (any form, as above, or a path to the
   archived sidecar in `<intake>/archive/`)
 - `--stowed PATH ...`: Where a document, or its transcript, was stowed;

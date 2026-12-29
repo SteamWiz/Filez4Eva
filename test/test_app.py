@@ -94,8 +94,9 @@ class TestCommands(WizLibTestCase):
                 out = ' '.join(out.split())
                 self.assertIn(text, out)
                 if name == 'unstow':
-                    self.assertIn('then `filez4eva review ID`, which '
-                                  're-opens its review', out)
+                    self.assertIn('there is no need to unstow it: '
+                                  '`filez4eva review ID` (or `filez4eva '
+                                  'review --stowed PATH`) takes it out', out)
                     self.assertIn('--stowed PATH [PATH ...]', out)
                     self.assertIn('it is an error: unstow never unstows '
                                   'everything', out)
@@ -103,11 +104,15 @@ class TestCommands(WizLibTestCase):
                     self.assertIn('Default: every document in the intake',
                                   out)
                     self.assertIn('given IDs, just those documents in the '
-                                  'intake, in the order given', out)
+                                  'intake or stowed, in the order given',
+                                  out)
                     self.assertIn('New files go through `filez4eva ingest '
                                   'PATH`', out)
-                    self.assertIn('`filez4eva unstow ID` takes it back out',
-                                  out)
+                    self.assertIn('--stowed PATH [PATH ...]', out)
+                    self.assertIn('Each one is taken back out of storage as '
+                                  '`filez4eva unstow` does', out)
+                    self.assertIn('`filez4eva unstow ID` takes a document '
+                                  'out of storage instead', out)
                     self.assertNotIn('--ingested', out)
                     self.assertNotIn('--only', out)
                     self.assertIn(f'Everything forward: {name} runs its '

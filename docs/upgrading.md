@@ -71,9 +71,21 @@ documents names them by ID. See
   (e.g. `~/Desktop/bill.pdf`) is an error suggesting
   `filez4eva ingest PATH`, which now carries the new files on through stow
   (see the table above).
-- **A stowed document named to a stage command is an error**, which says
-  that `filez4eva unstow ID` takes it back out. Nothing changes for any
-  document.
+- **A stowed document named to a stage command is redone and stowed
+  again in one run.** `transcribe`, `classify`, `review` and `stow` take
+  stowed documents by ID or with `--stowed PATH ...` (as on `unstow`),
+  mixed with documents in the intake if you like. Each is taken back out
+  of storage, redone from the command's stage, and stowed again where its
+  new record says, with the learned values counting the new record only;
+  if you quit or anything fails, it stays where it was, as it was. A run
+  that can't stow it again (`--through` a stage before stow, or no
+  terminal when it needs a review) fails it before it is touched. See
+  [Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values).
+
+  | Instead of | Use |
+  |------------|-----|
+  | `filez4eva unstow ID`, then `filez4eva review ID` | `filez4eva review ID` |
+  | `filez4eva unstow PATH`, then `filez4eva review ID` | `filez4eva review --stowed PATH` |
 - **`unstow` takes IDs, or `--stowed PATH`, several at once.**
   `filez4eva unstow PATH` is now `filez4eva unstow --stowed PATH` (or
   `filez4eva unstow ID`); the old form, with a path outside the intake,
