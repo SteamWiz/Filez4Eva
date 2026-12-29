@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   python:
-    uses: steamwiz/actions/.github/workflows/python-ci.yml@v1
+    uses: steamwiz/actions/.github/workflows/python-ci.yml@v1.1.0
     with:
       python-version: '3.14'
       source-dir: filez4eva
