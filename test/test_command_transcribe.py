@@ -371,6 +371,8 @@ class TranscribeTestCase(WizLibTestCase):
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(filez4eva_intake=str(self.intake),
                                         **(config or {}))
+        # Just this stage, unless a test says otherwise
+        vals.setdefault('through', 'transcribe')
         command = TranscribeCommand(app, documents=documents(path), **vals)
         with self.patchout(), self.patcherr() as e:
             result = command.execute()
@@ -388,6 +390,7 @@ class TranscribeTestCase(WizLibTestCase):
             cf.flush()
             try:
                 Filez4EvaApp.start('--config', cf.name, 'transcribe',
+                                   '--through', 'transcribe',
                                    *[str(a) for a in args], debug=debug)
             except SystemExit as exit:
                 code = exit.code
@@ -657,8 +660,8 @@ class TestTranscribeCommand(TranscribeTestCase):
         with patch(TRANSCRIBE, return_value='x') as t:
             _, command, _ = self.run_command()
         t.assert_called_once()
-        self.assertEqual(command.status,
-                         'Transcribed 1 file | Already transcribed 1 file')
+        # #117: the transcribed document is left alone, not counted
+        self.assertEqual(command.status, 'Transcribed 1 file')
 
     def test_existing_transcript_with_matching_sha_is_reused(self):
         document = self.make_document(f'{STAMP}.pdf')
@@ -701,10 +704,10 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertIn(f'Not ingested: {stray}', err)
         self.assertEqual(command.status, 'Transcribed 1 file')
 
-    def test_only_from_app(self):
+    def test_id_from_app(self):
         document = self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE, return_value='x') as t:
-            out, err, code = self.run_app('--only', STAMP)
+            out, err, code = self.run_app(STAMP)
         t.assert_called_once()
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), f'{document}.md')

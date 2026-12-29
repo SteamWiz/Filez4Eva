@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 from subprocess import run
-from textwrap import fill
 
 from wizlib.command import CommandCancellation
 from wizlib.ui import Chooser
@@ -11,13 +10,11 @@ from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
 from filez4eva.command.classify_command import ClassifyCommand
 from filez4eva.command.ingest_command import sidecar_path, write_sidecar
-from filez4eva.command.transcribe_command import (
-    TranscribeCommand, transcript_path)
-from filez4eva.documents import document_id
+from filez4eva.command.transcribe_command import transcript_path
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import Field, normalize_value
 from filez4eva.stage import (
-    CLASSIFY, GIVEN, HELP_WIDTH, NotDone, StageCommand, StopRun,
+    CLASSIFY, GIVEN, NotDone, StageCommand, StopRun,
     given_values, load_sidecar, record_result, saved_cabinet, stage_line)
 from filez4eva.stow import Stower, remember_values, valid_date
 
@@ -48,9 +45,10 @@ class ReviewCommand(StageCommand):
     """Show the proposed record of the documents in the intake, or the
     ones named by ID, to confirm as it is, update, or redo with another
     cabinet, transcribing and classifying them first if needed (choosing
-    each one's cabinet before it is classified). Records results.review
-    (the saved cabinet and data) in each document's X.yml. Never
-    stows."""
+    each one's cabinet before it is classified), then stow them (see
+    StageCommand.run). Records results.review (the saved cabinet and data)
+    in each document's X.yml. A document named by ID that already has a
+    review has it re-opened."""
 
     name = 'review'
     summary = 'confirm, update or redo the proposed records'
@@ -63,29 +61,35 @@ class ReviewCommand(StageCommand):
         the document's X.yml sidecar, with the cabinet saved for the
         document, and the values of the cabinet's learned fields are
         recorded right away, so the next documents in the run can use
-        them. Confirm refuses a record with a missing field value
+        them; then the document is stowed (see Everything forward below).
+        Confirm refuses a record with a missing field value
         (e.g. no date found); use update. A document not classified yet
         is classified first, after its cabinet is chosen (see Cabinet
         below). Values given for a document (see Given data below) are
         shown marked (given): confirm accepts them, update can change them,
-        and redo keeps those the new cabinet has. Nothing is stowed. Prints
-        each reviewed document's path.
+        and redo keeps those the new cabinet has. With --through review,
+        nothing is stowed and each reviewed document's path is printed.
+
+        With no IDs, every document in the intake not reviewed yet.
+        `filez4eva review ID` re-opens the review a document already has
+        (e.g. one that failed to stow because its destination exists): it
+        is shown as for a document not reviewed yet (transcribed and
+        classified first if it never was, unless --manual), with the same
+        menu, then stowed. The confirmed or updated record replaces the
+        saved review; until then (quit, skip, or Ctrl-C) the old one
+        stays.
 
         With --manual, nothing is transcribed or classified: each field
         of the cabinet is prompted for straight away, blank or with its
         given value, as if update had been chosen, then the menu follows
         (see Manual below). A document of a type transcribe can't handle
         (e.g. .docx) is reviewed the same way without --manual: it is
-        neither transcribed nor classified, and has no transcript.
-
-        With --again ID, the saved review of that one document in the
-        intake is re-opened (see Again below)."""
+        neither transcribed nor classified, and has no transcript."""
     stage = 'review'
     done = 'Reviewed'
     doing = 'Reviewing'
     # show's heading is the stage line
     heading = True
-    requires = (TranscribeCommand, ClassifyCommand)
     manual_ok = True
 
     # No Enter default: every action takes its own key
@@ -98,71 +102,9 @@ class ReviewCommand(StageCommand):
     # default text, so the default ('No') must be listed first.
     DELETE_CHOOSER = Chooser('Delete?', 'No', {'N': 'No', 'Y': 'Yes'})
 
-    # --again ID: the document in the intake whose saved review is
-    # re-opened
-    again: str = None
-
     # The classify command redo uses, built on first use (review also runs
-    # inside stow's cycle, so it can't rely on run()'s earlier commands)
+    # inside other commands' runs, so it can't rely on the run's pipeline)
     _classifier = None
-
-    @classmethod
-    def add_args(cls, parser):
-        super().add_args(parser)
-        parser.description += '\n\n' + fill(
-            "Again: with --again ID, the review already saved for that "
-            "document in the intake (e.g. one that failed to stow because "
-            "its destination exists) is re-opened: it is shown as for a "
-            "document not reviewed yet (transcribed and classified first if "
-            "it never was, unless --manual), with the same menu. The "
-            "confirmed or updated record replaces the saved review; until "
-            "then (quit, skip, or Ctrl-C) the old one stays. Not with other "
-            "IDs, --only or given data.", HELP_WIDTH)
-        parser.add_argument(
-            '--again', metavar='ID',
-            help="re-open the saved review of this document in the intake "
-            "(any form of ID, as for the documents), e.g. to change the "
-            "values of one that failed to stow; the old review is kept "
-            "until the new one is saved")
-
-    def handle_vals(self):
-        super().handle_vals()
-        if self.again is None:
-            return
-        for clash, label in [(self.documents, 'other IDs'),
-                             (self.only, '--only')]:
-            if clash:
-                raise Filez4EvaError(
-                    "--again re-opens the review of one document in the "
-                    f"intake; it can't be combined with {label}")
-
-    def read_given(self):
-        super().read_given()
-        if self.again is not None and (self.cabinet or self.given_data):
-            raise Filez4EvaError(
-                "--again re-opens a saved review; it can't be combined with "
-                "given data (--cabinet, --date, --field or a record on "
-                "stdin). Change the values at the menu instead.")
-
-    def select(self, intake: Path) -> tuple:
-        """With --again, just the named document, which must have a saved
-        review (it is then re-opened: see StageCommand.outstanding);
-        otherwise as for every stage command. Raises Filez4EvaError,
-        changing nothing, if the document isn't in the intake or has no
-        saved review."""
-        if self.again is None:
-            return super().select(intake)
-        try:
-            document = self.named(intake, [self.again])[0]
-        except Filez4EvaError as error:
-            raise Filez4EvaError(f"--again {error}") from error
-        if load_sidecar(document)['results'].get('review') is None:
-            ident = document_id(document.name)
-            raise Filez4EvaError(
-                f"--again {self.again}: {ident} has no saved review to "
-                f"re-open (filez4eva review {ident} reviews it)")
-        self.reopened = document
-        return [document], None
 
     def show(self, path: Path, results: dict, proposed: dict):
         """Show the document's name and its proposed record, with the

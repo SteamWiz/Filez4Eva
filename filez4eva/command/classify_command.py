@@ -8,7 +8,7 @@ from kwark.ai import KwarkAIError, extract
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
 from filez4eva.command.transcribe_command import (
-    TranscribeCommand, is_raw, recorded_transcript, transcript_body)
+    is_raw, recorded_transcript, transcript_body)
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import check_value, load_store, suggestions
 from filez4eva.progress import ai_progress
@@ -359,9 +359,9 @@ def document_text(transcript: str, ingest: dict, raw: bool = False) -> str:
 
 class ClassifyCommand(StageCommand):
     """Classify the documents in the intake, or the ones named by ID, with
-    Claude,
-    transcribing them first if needed. Each document's cabinet, and any
-    given field values, are saved first as results.given (see
+    Claude, transcribing them first if needed, then take them on through
+    review and stow (see StageCommand.run). Each document's cabinet, and
+    any given field values, are saved first as results.given (see
     StageCommand.give); the model never picks the cabinet and is asked only
     for the fields not given. Records results.classify (doctype, summary and
     field values for that cabinet) in each document's X.yml. With the
@@ -373,8 +373,11 @@ class ClassifyCommand(StageCommand):
     description = f"""
         Have an AI model propose a doctype, a summary and a value for each
         of the cabinet's fields for each document, and record them as
-        results.classify in its X.yml sidecar. Prints each document's
-        path.
+        results.classify in its X.yml sidecar, then review and stow it
+        (see Everything forward below). With --through classify, prints
+        each document's path. `filez4eva classify ID` classifies a
+        document again, with its saved cabinet and given data, then
+        reviews and stows it.
 
         The model is given the document's transcript X.md, or a text
         document's own text (it has no transcript), with its original
@@ -390,12 +393,12 @@ class ClassifyCommand(StageCommand):
         field given, the record is saved as reviewed with no model call
         (see Given data below).
 
-        Main use: `filez4eva ingest ~/Scans`, then
-        `filez4eva classify -c NAME`, then `filez4eva stow`."""
+        Unattended: `filez4eva classify --through classify -c NAME`
+        classifies the intake and stops; `filez4eva review` then reviews
+        and stows it."""
     stage = 'classify'
     done = 'Classified'
     doing = CLASSIFY_DOING
-    requires = (TranscribeCommand,)
 
     def handle_vals(self):
         super().handle_vals()

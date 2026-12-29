@@ -1,16 +1,25 @@
 # Transcribing Files
 
-To transcribe a file to Markdown using an AI model, [ingest](ingest.md) it
-(move it into the intake and rename it), then transcribe it by its ID:
+To transcribe a file to Markdown using an AI model, and stop there:
 
 ```bash
-filez4eva ingest ~/Desktop/scan.pdf      # prints .../20261025-140307-042.pdf
-filez4eva transcribe 20261025-140307-042
+filez4eva ingest --through transcribe ~/Desktop/scan.pdf   # prints .../20261025-140307-042.pdf.md
 ```
+
+or, for a document already in the [intake](configuration.md#intake), by
+its ID:
+
+```bash
+filez4eva transcribe --through transcribe 20261025-140307-042
+```
+
+Like every stage command, `transcribe` runs its stage and every later one,
+so without `--through transcribe` it goes on to classify, review and stow
+each document (see [Everything forward](pipeline.md#everything-forward)).
 
 `transcribe` works on documents in the [intake](configuration.md#intake). The transcript `X.md` (the full name plus `.md`)
 is written in the intake next to the document `X`, its path is printed on
-stdout, and the result is recorded under `results.transcribe` in the
+stdout (with `--through transcribe`), and the result is recorded under `results.transcribe` in the
 document's [sidecar](sidecar.md). The status on stderr counts the
 files, e.g. `Transcribed 1 file`. The transcript starts
 with a header, a fenced YAML block, then an AI disclaimer comment, a blank
@@ -78,8 +87,8 @@ are unaffected, as they aren't transcribed (see below).
 Name documents by ID, or leave them out:
 
 ```bash
-filez4eva transcribe                       # every document in the intake
-filez4eva transcribe 20261025-140307-042   # just that document
+filez4eva transcribe                       # every document in the intake not transcribed yet
+filez4eva transcribe 20261025-140307-042   # just that document, transcribed again if it was
 ```
 
 See [Which documents, in what order](pipeline.md#which-documents-in-what-order):
@@ -91,31 +100,31 @@ taken before anything moves.
 
 Other rules:
 
-- A document that already has `results.transcribe` isn't transcribed again
-  (counted in the status as `Already transcribed 1 file`, nothing on
-  stdout). If every document has it, the status is
-  `Nothing to transcribe (1 file already transcribed)`. There is no option
-  to transcribe it again.
-- If `X.md` already exists and its `sha256` matches the file, nothing is
-  sent to the model: the existing transcript is used and recorded in
-  `results.transcribe`.
-- `--only` makes no difference to `transcribe`: every document is already
-  ingested.
+- With no IDs, a document that already has `results.transcribe` (or any
+  later stage) is left alone. If every document has it, the status is
+  `Nothing to transcribe (1 file already transcribed)`.
+- Named by ID, a document is transcribed again, with a new model call even
+  if its transcript matches the file, then classified again, reviewed
+  (its review re-opened, if it has one) and stowed.
+- Otherwise, if `X.md` already exists and its `sha256` matches the file,
+  nothing is sent to the model: the existing transcript is used and
+  recorded in `results.transcribe`.
 - Supported file types: the model transcribes PDF and images (`.pdf`,
   `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, in any case). Any other file
   whose content is UTF-8 text is a [text document](#text-documents), which
   isn't transcribed. Anything else (e.g. `.docx`, `.heic`, or a binary file
   with no extension) fails before the model is called, with
   `Unsupported file type .docx: transcribe supports .pdf, .png, .jpg, .jpeg,
-  .gif, .webp and UTF-8 text`. `review` and `stow` don't fail such a file:
-  they skip its transcription and classification and file it by hand (see
+  .gif, .webp and UTF-8 text`. A run that goes on to review doesn't fail
+  such a file: it skips its transcription and classification and files it
+  by hand (see
   [Files transcribe can't handle](recovery.md#files-transcribe-cant-handle)).
 - If a file fails (e.g. an unsupported file type, an API error, or a sidecar
   that can't be read), the error is reported on stderr, and the run
   carries on with the next file. Its
   sidecar gets no `results.transcribe` and any existing transcript is left
-  as it was, so a later run tries it again. At the end, the transcripts
-  that were written are printed and `transcribe` exits non-zero. This also
+  as it was, so a later run tries it again. At the end, the result paths
+  are printed and `transcribe` exits non-zero. This also
   applies to a single file.
 - An ID that matches no document is an error, before anything is
   transcribed.

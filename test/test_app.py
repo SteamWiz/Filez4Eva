@@ -62,12 +62,18 @@ class TestCommands(WizLibTestCase):
         self.assertLess(out.index('  ingest '), out.index('  stow '))
         self.assertLess(out.index('  stow '), out.index('To undo a stow'))
         self.assertLess(out.index('To undo a stow'), out.index('  unstow '))
-        self.assertIn('Main use: `filez4eva ingest ~/Scans`, then '
-                      '`filez4eva classify -c NAME`, then `filez4eva stow`. '
-                      'With several cabinets and no -c, classify prompts '
-                      'for each document\'s cabinet.', ' '.join(out.split()))
-        self.assertIn('Each stage but ingest takes IDs or nothing',
+        self.assertIn('Main use: `filez4eva ingest ~/Scans` files every '
+                      'new scan, reviewing each one. Unattended: `filez4eva '
+                      'ingest --through classify -c NAME ~/Scans`, then '
+                      '`filez4eva review` later.', ' '.join(out.split()))
+        self.assertIn('Every stage command runs its stage and every later '
+                      'one, through stow; --through STAGE stops each '
+                      'document after STAGE.', ' '.join(out.split()))
+        self.assertIn('Each stage but ingest takes IDs',
                       ' '.join(out.split()))
+        self.assertIn('A run with no terminal stops before review.',
+                      ' '.join(out.split()))
+        self.assertNotIn('--only', out)
         for name in ['stow-file', 'scan-dir', 'process']:
             self.assertNotIn(name, out)
 
@@ -77,7 +83,7 @@ class TestCommands(WizLibTestCase):
                 ('transcribe', 'Transcribe documents to Markdown'),
                 ('classify', 'With several cabinets and no --cabinet, '
                  'classify prompts for each document'),
-                ('review', 'Nothing is stowed'),
+                ('review', 'With --through review, nothing is stowed'),
                 ('stow', 'Given data (--cabinet, --date, --field'),
                 ('unstow', 'Undo a stow. Name each document by its ID')]:
             with self.subTest(name=name):
@@ -88,7 +94,8 @@ class TestCommands(WizLibTestCase):
                 out = ' '.join(out.split())
                 self.assertIn(text, out)
                 if name == 'unstow':
-                    self.assertIn('filez4eva review --again ID', out)
+                    self.assertIn('then `filez4eva review ID`, which '
+                                  're-opens its review', out)
                     self.assertIn('--stowed PATH [PATH ...]', out)
                     self.assertIn('it is an error: unstow never unstows '
                                   'everything', out)
@@ -98,27 +105,41 @@ class TestCommands(WizLibTestCase):
                     self.assertIn('given IDs, just those documents in the '
                                   'intake, in the order given', out)
                     self.assertIn('New files go through `filez4eva ingest '
-                                  'PATH` first', out)
+                                  'PATH`', out)
                     self.assertIn('`filez4eva unstow ID` takes it back out',
                                   out)
                     self.assertNotIn('--ingested', out)
-                    self.assertIn('act only on documents that have had '
-                                  'every earlier stage', out)
+                    self.assertNotIn('--only', out)
+                    self.assertIn(f'Everything forward: {name} runs its '
+                                  'stage and every later one', out)
+                    self.assertIn('--through STAGE stop each document after '
+                                  'this stage', out)
                     self.assertIn('Progress: on stderr, a line before each '
                                   'stage starts on a document', out)
-                    self.assertIn('Stdout has only the result paths.', out)
-                    self.assertEqual('Stowed to PATH' in out, name == 'stow')
+                    self.assertIn('Stdout has only the paths from the '
+                                  "run's last stage", out)
+                    self.assertIn('Stowed to PATH', out)
+                    self.assertIn('No terminal: a run that can\'t prompt',
+                                  out)
                 else:
-                    self.assertIn('an Ingesting FILE line on stderr', out)
-                if name in ['ingest', 'transcribe', 'unstow']:
+                    self.assertIn('An Ingesting FILE line goes to stderr',
+                                  out)
+                    self.assertIn('Everything forward: the new documents '
+                                  'are then transcribed', out)
+                    self.assertIn('--through STAGE stop each document after '
+                                  'this stage (one of ingest, transcribe, '
+                                  'classify, review, stow)', out)
+                    self.assertIn('stdin stays the source metadata', out)
+                if name in ['ingest', 'unstow']:
                     self.assertNotIn('Order:', out)
                 else:
                     self.assertIn('transcribed first, in one batch', out)
                     self.assertIn('the most advanced documents come first',
                                   out)
 
-    def test_cabinet_flag_on_classify_review_and_stow(self):
-        for name in ['classify', 'review', 'stow']:
+    def test_cabinet_flag_on_every_stage_command(self):
+        # #117: every stage command, ingest included, runs through classify
+        for name in ['ingest', 'transcribe', 'classify', 'review', 'stow']:
             with self.subTest(name=name):
                 out, _, code = start(name, '--help')
                 self.assertEqual(code, 0)
@@ -132,24 +153,25 @@ class TestCommands(WizLibTestCase):
                 self.assertIn('--field, -f NAME=VALUE given data: the value '
                               'of a field for every document in the run '
                               '(repeatable)', out)
-                self.assertIn('Given data: --cabinet, --date, --field '
-                              'NAME=VALUE (repeatable) and a YAML record on '
-                              'stdin', out)
-        for name in ['ingest', 'transcribe']:
+                # Ingest's stdin is its source metadata
+                self.assertEqual(
+                    'Given data: --cabinet, --date, --field NAME=VALUE '
+                    '(repeatable) and a YAML record on stdin' in out,
+                    name != 'ingest')
+                self.assertEqual('--manual' in out,
+                                 name in ['ingest', 'review', 'stow'])
+
+    def test_forward_help_names_the_later_stages(self):
+        for name, later in [
+                ('transcribe', 'transcribe, classify, review, stow'),
+                ('classify', 'classify, review, stow'),
+                ('review', 'review, stow'), ('stow', 'stow')]:
             with self.subTest(name=name):
                 out, _, _ = start(name, '--help')
-                self.assertNotIn('--cabinet', out)
-                self.assertNotIn('--date', out)
-
-    def test_order_help_names_the_remaining_stages(self):
-        out, _, _ = start('stow', '--help')
-        self.assertIn('remaining stages (classify, review, stow)',
-                      ' '.join(out.split()))
-
-    def test_only_help_names_the_earlier_stages(self):
-        out, _, _ = start('stow', '--help')
-        self.assertIn('(ingest, transcribe, classify, review)',
-                      ' '.join(out.split()))
+                out = ' '.join(out.split())
+                self.assertIn(f'runs its stage and every later one '
+                              f'({later})', out)
+                self.assertIn('(one of ' + later + '). Default: stow', out)
 
     def test_unstow_needs_documents(self):
         out, err, code = start('unstow')

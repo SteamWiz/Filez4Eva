@@ -2,16 +2,20 @@
 
 When you already know some of the values for a batch of documents (their
 cabinet, their date, a field), give them on the command line or on stdin.
-`classify`, `review` and `stow` all take given data, and it applies to every
-document the run works on: the documents in the intake (no IDs), or the
-ones named by ID. Classification then fills in only the rest.
+Every stage command (`ingest`, `transcribe`, `classify`, `review` and
+`stow`) takes given data, since each one goes on through classify, and it
+applies to every document the run works on: the new files (`ingest`), the
+documents in the intake (no IDs), or the ones named by ID. Classification
+then fills in only the rest.
 
 - `--cabinet NAME` (or `-c NAME`): the cabinet.
 - `--date DATE` (or `-d DATE`): the date, as YYYYMMDD, e.g. `20240213`.
 - `--field NAME=VALUE` (or `-f NAME=VALUE`, repeatable): the value of any
   other field.
 - A YAML record on stdin, with the cabinet under `cabinet` and the fields
-  (`date` included) under `data`.
+  (`date` included) under `data`. Not on `ingest`: its stdin is the
+  [source metadata](ingest.md), so a given-data record on stdin works only
+  on the other stage commands, after ingest.
 
 For example, for a cabinet `accounts` whose pattern is
 `{date.year}/{account}/{date}_{part}`:
@@ -19,16 +23,19 @@ For example, for a cabinet `accounts` whose pattern is
 ```bash
 # Every scan in ~/Scans is from the bank, dated 13 Feb 2024: the model
 # proposes only the part, and review shows the rest marked (given)
-filez4eva ingest ~/Scans
-filez4eva classify -c accounts -d 20240213 -f account=royal-bank
-filez4eva stow
+filez4eva ingest -c accounts -d 20240213 -f account=royal-bank ~/Scans
+
+# The same, unattended, then review later
+filez4eva ingest --through classify -c accounts -d 20240213 \
+  -f account=royal-bank ~/Scans
+filez4eva review
 
 # Everything given: no model call, no review menu, no prompts
-doc=$(filez4eva ingest ~/Desktop/statement.pdf)
-dest=$(filez4eva stow -c accounts -d 20240213 -f account=royal-bank \
-  -f part=visa "$doc")
+dest=$(filez4eva ingest -c accounts -d 20240213 -f account=royal-bank \
+  -f part=visa ~/Desktop/statement.pdf)
 
-doc=$(filez4eva ingest ~/Desktop/statement.pdf)
+# A record on stdin, for a document already in the intake
+doc=$(filez4eva ingest --through ingest ~/Desktop/statement.pdf)
 printf 'cabinet: accounts\ndata:\n  date: 2024-02-13\n  account: royal-bank\n  part: visa\n' \
   | filez4eva stow "$doc"
 ```
@@ -58,16 +65,21 @@ How given data is used, for each document in the run:
    one), there is no model call and no review menu: the record is saved as
    `results.review`, with `input: true`, its
    [learned values](learned-values.md) are recorded (once per document), and
-   it is counted as `Given` in the status (e.g. `Transcribed 3 files | Given 3 files | Stowed 3 files`). `stow` then stows the document without prompts and
+   it is counted as `Given` in the status (e.g. `Ingested 3 files | Transcribed 3 files | Given 3 files | Stowed 3 files`). The run then stows the document without prompts and
    prints only its destination, so
-   `dest=$(filez4eva stow -d 20240213 -f title=receipt "$doc")` works in
-   a script (with `doc=$(filez4eva ingest file.pdf)` before it). `classify` and `review` record it the same way, print the
-   document's path and don't prompt. A later `stow` (even `stow --only`)
-   stows it. Under `--only`, complete given data stands in for classify and
-   review when the cabinet is known without asking. The same goes for a
-   document already classified but not reviewed, when every value given
-   equals its classified one (see Conflicts below): `review` and `stow`
-   record it as `results.review` with `input: true` and show no menu.
+   `dest=$(filez4eva ingest -d 20240213 -f title=receipt file.pdf)` works
+   in a script. A document like this needs no review, so it is stowed even
+   by a run with no terminal (see
+   [No terminal, no review](pipeline.md#no-terminal-no-review)). With
+   `--through classify` or `--through review`, the run records it the same
+   way, prints the document's path and stops; a later `stow` stows it. The
+   same goes for a document already classified but not reviewed, when
+   every value given equals its classified one (see Conflicts below): it
+   is recorded as `results.review` with `input: true` and shows no menu.
+   A document named by ID to have a stage done again (e.g.
+   `classify ID` or `review ID` on a reviewed document) is the exception:
+   it keeps its saved cabinet and given data, gets no new ones, and always
+   reaches the review menu.
 
 Nothing is prompted for before the run: a missing value is what
 classification fills in, and review covers the rest. The cabinet is still

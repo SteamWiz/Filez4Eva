@@ -114,7 +114,7 @@ class Plan:
 
 class UnstowCommand(Filez4EvaCommand):
     """Put stowed documents back in the intake, reviewed, so they can be
-    reviewed again (review --again ID) and stowed again"""
+    reviewed again and stowed again (review ID)"""
 
     name = 'unstow'
     summary = 'put stowed documents back in the intake, to file them again'
@@ -138,8 +138,8 @@ class UnstowCommand(Filez4EvaCommand):
         document's name in the intake. Folders left empty are left alone.
 
         To re-file a document stowed with the wrong values:
-        `filez4eva unstow ID`, then `filez4eva review --again ID`
-        (update the values), then `filez4eva stow ID`.
+        `filez4eva unstow ID`, then `filez4eva review ID`, which re-opens
+        its review (update the values) and stows it again.
 
         All or nothing, for the whole run: if any named document can't be
         found or isn't stowed, if no archived sidecar, or more than one,

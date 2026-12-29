@@ -124,7 +124,7 @@ class TestAIProgress(ReviewTestCase):
         also when the command raises."""
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(**self.config())
-        command = command_class(app)
+        command = command_class(app, through=command_class.stage)
         out, err = StringIO(), Terminal()
         try:
             with patch('filez4eva.progress.time.monotonic', clock), \
