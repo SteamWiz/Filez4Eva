@@ -1,7 +1,8 @@
-"""Undo a stow: put a stowed document back in the intake, as it was just
-before it was stowed (reviewed, with its review saved), so it can be
+"""Undo a stow: put stowed documents back in the intake, as they were just
+before they were stowed (reviewed, with the review saved), so they can be
 reviewed again and stowed with the right values."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -14,10 +15,11 @@ from wizlib.ui.shell_ui import Emphasis
 from filez4eva.atomic import write_atomically
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command.ingest_command import (
-    ARCHIVE, SIDECAR_SUFFIX, intake_lock, intake_path, sidecar_path,
+    ARCHIVE, SIDECAR_SUFFIX, files, intake_lock, intake_path, sidecar_path,
     write_sidecar)
 from filez4eva.command.stow_command import confirmed
 from filez4eva.command.transcribe_command import is_raw, transcript_path
+from filez4eva.documents import Documents, NotIngested, document_id
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import forget_values, read_store, save_store, \
     values_path
@@ -62,11 +64,17 @@ class Stowed:
     transcript: Path = None
     # Why the transcript's location can't be worked out, if it can't
     problem: Filez4EvaError = None
+    # The archived sidecar's text, to put back if a later step fails
+    text: str = None
 
     @property
     def name(self) -> str:
         """The document's name in the intake"""
         return self.sidecar.name[:-len(SIDECAR_SUFFIX)]
+
+    @property
+    def id(self) -> str:
+        return document_id(self.name)
 
     def matches(self, given: Path) -> bool:
         return same_path(given, self.location) or (
@@ -74,50 +82,97 @@ class Stowed:
             and same_path(given, self.transcript))
 
 
+@dataclass
+class Store:
+    """A cabinet's learned values store, read once for every document of
+    the run that takes values out of it"""
+
+    # Where it is
+    path: Path
+    # Its content, with the values of the run's documents taken out
+    data: dict
+    # Its text before, to put back if a later step fails; None if it
+    # holds nothing (it is then never written)
+    before: str = None
+    # True if a document's values were taken out
+    changed: bool = False
+
+
+@dataclass
+class Plan:
+    """What unstowing one document does, worked out before anything
+    changes"""
+
+    document: Stowed
+    # Its path in the intake
+    path: Path
+    # Its transcript's path in the intake
+    transcript: Path
+    # Its sidecar for the intake: without results.stow
+    data: dict
+
+
 class UnstowCommand(Filez4EvaCommand):
-    """Put a stowed document back in the intake, reviewed, so it can be
-    reviewed again (review --again NAME) and stowed again"""
+    """Put stowed documents back in the intake, reviewed, so they can be
+    reviewed again (review --again ID) and stowed again"""
 
     name = 'unstow'
-    summary = 'put a stowed document back in the intake, to file it again'
+    summary = 'put stowed documents back in the intake, to file them again'
     description = """
-        Undo a stow. PATH is where a document, or its transcript, was
-        stowed. Its sidecar in <intake>/archive/ (whose results.stow
-        records PATH) must still be there, and the file and its transcript
-        must still be where they were stowed. The file and its transcript
-        move back to the intake under the document's name there, its X.yml
-        sidecar moves back out of the archive without results.stow (the
-        rest, including the saved review, is kept), and the values of the
-        review's learned fields are taken back out of the cabinet's learned
-        values. Prints the document's name in the intake. Folders left
-        empty are left alone.
+        Undo a stow. Name each document by its ID (the stamp at the start
+        of its name in the intake, e.g. 20261025-140307-042; its name, its
+        transcript's or its sidecar's, or a path to its archived sidecar,
+        will do too), or with --stowed PATH, where the document or its
+        transcript was stowed (one or more, so a shell glob works:
+        --stowed ~/Filed/2026/amazon/*.pdf). IDs and --stowed can be
+        combined; a document named twice counts once. With nothing named,
+        it is an error: unstow never unstows everything.
+
+        Each document's sidecar in <intake>/archive/ must still be there,
+        and the file and its transcript must still be where they were
+        stowed. The file and its transcript move back to the intake under
+        the document's name there, its X.yml sidecar moves back out of the
+        archive without results.stow (the rest, including the saved
+        review, is kept), and the values of the review's learned fields
+        are taken back out of the cabinet's learned values. Prints each
+        document's name in the intake. Folders left empty are left alone.
 
         To re-file a document stowed with the wrong values:
-        `filez4eva unstow PATH`, then `filez4eva review --again NAME`
-        (update the values), then `filez4eva stow --ingested NAME`.
+        `filez4eva unstow ID`, then `filez4eva review --again ID`
+        (update the values), then `filez4eva stow ID`.
 
-        All or nothing: if no archived sidecar, or more than one, records
-        PATH, if a file isn't where the sidecar says it was stowed, or if
-        the document's name (or its sidecar or transcript) is already
-        taken in the intake, nothing changes."""
+        All or nothing, for the whole run: if any named document can't be
+        found or isn't stowed, if no archived sidecar, or more than one,
+        records a --stowed PATH, if a file isn't where the sidecar says it
+        was stowed, or if a document's name (or its sidecar or transcript)
+        is already taken in the intake, nothing changes for any
+        document."""
 
-    # Where the original or its transcript was stowed (required, but
-    # optional to the parser so that `filez4eva unstow --help` works)
-    path: str = None
+    # The documents named by ID (any form; see Documents.find)
+    documents: list = None
+
+    # Paths where a document, or its transcript, was stowed (--stowed)
+    stowed: list = None
 
     @classmethod
     def add_args(cls, parser: WizParser):
         super().add_args(parser)
         parser.add_argument(
-            'path', nargs='?', metavar='PATH',
-            help="where the document, or its transcript, was stowed")
+            'documents', nargs='*', metavar='ID',
+            help="a stowed document: its ID, its name in the intake, its "
+            "transcript's or sidecar's, or a path to its archived sidecar")
+        parser.add_argument(
+            '--stowed', action='extend', nargs='+', metavar='PATH',
+            help="where a document, or its transcript, was stowed (one or "
+            "more; repeatable)")
 
     def handle_vals(self):
         super().handle_vals()
-        if not self.path:
+        if not self.documents and not self.stowed:
             raise Filez4EvaError(
-                "unstow needs a PATH: where a document, or its transcript, "
-                "was stowed")
+                "unstow needs the documents to unstow: IDs, or --stowed "
+                "PATH (where a document or its transcript was stowed); it "
+                "never unstows everything")
         # Check the configuration before any file is touched
         intake_path(self.app.config)
         self.cabinets = load_cabinets(self.app.config)
@@ -142,16 +197,19 @@ class UnstowCommand(Filez4EvaCommand):
         return stower.target_transcript(os.path.relpath(dest, base),
                                         location)
 
-    def stowed(self, archive: Path) -> list:
+    def stowed_documents(self, archive: Path) -> list:
         """The stowed documents with a readable sidecar in the archive, in
         name order"""
         found = []
+        if not archive.is_dir():
+            return found
         for sidecar in sorted(archive.glob('*' + SIDECAR_SUFFIX)):
             if sidecar.name == SIDECAR_SUFFIX or sidecar.is_symlink() \
                     or not sidecar.is_file():
                 continue
             try:
-                data = yaml.safe_load(sidecar.read_text(encoding='utf-8'))
+                text = sidecar.read_text(encoding='utf-8')
+                data = yaml.safe_load(text)
             except (OSError, UnicodeDecodeError, yaml.YAMLError):
                 continue
             results = data.get('results') if isinstance(data, dict) \
@@ -162,7 +220,7 @@ class UnstowCommand(Filez4EvaCommand):
                 else None
             if not isinstance(location, str) or not location:
                 continue
-            document = Stowed(sidecar, data, Path(location))
+            document = Stowed(sidecar, data, Path(location), text=text)
             try:
                 document.transcript = self.stowed_transcript(
                     results, document.location)
@@ -171,11 +229,13 @@ class UnstowCommand(Filez4EvaCommand):
             found.append(document)
         return found
 
-    def find(self, given: Path, archive: Path) -> Stowed:
-        """The stowed document that given names. Raises Filez4EvaError if
-        none does, or more than one."""
-        matches = [document for document in self.stowed(archive)
-                   if document.matches(given)] if archive.is_dir() else []
+    @staticmethod
+    def find(given: Path, stowed: list, archive: Path) -> Stowed:
+        """The stowed document that given (where a document or its
+        transcript was stowed) names. Raises Filez4EvaError if none does,
+        or more than one."""
+        matches = [document for document in stowed
+                   if document.matches(given)]
         if not matches:
             raise Filez4EvaError(
                 f"No sidecar in {archive} records {given} as stowed "
@@ -187,58 +247,165 @@ class UnstowCommand(Filez4EvaCommand):
                 + ', '.join(str(d.sidecar) for d in matches))
         return matches[0]
 
-    def unstow(self, document: Stowed, intake: Path) -> Path:
-        """Check that nothing stands in the way, then move the document
-        back to the intake, all or nothing. Return its path there."""
+    def select(self, intake: Path) -> list:
+        """The stowed documents named, by ID and then with --stowed, in
+        the order given, each once. Every one is looked up before any is
+        used. Raises Filez4EvaError, naming the argument, if one can't be
+        found, isn't stowed, or has an archived sidecar that records no
+        stow."""
+        archive = intake / ARCHIVE
+        stowed = self.stowed_documents(archive)
+        by_sidecar = {document.sidecar.name: document for document in stowed}
+        chosen = []
+        try:
+            named = Documents(intake).find_all(self.documents or [])
+        except NotIngested as error:
+            if error.in_intake:
+                raise
+            # A file outside the intake is most likely where a document
+            # was stowed (unstow PATH before version 7): ingesting it would
+            # orphan its archived sidecar
+            raise Filez4EvaError(
+                f"{error.arg} is not a document ID; to unstow the document "
+                f"stowed there: filez4eva unstow --stowed {error.path}") \
+                from error
+        for document in named:
+            if not document.stowed:
+                raise Filez4EvaError(
+                    f"{document.id} is not stowed: it is in the intake as "
+                    f"{document.path(intake)}")
+            found = by_sidecar.get(document.sidecar.name)
+            if found is None:
+                raise Filez4EvaError(
+                    f"{document.id} can't be unstowed: its sidecar "
+                    f"{document.sidecar} can't be read or records no stow "
+                    "location (results.stow.location)")
+            if found not in chosen:
+                chosen.append(found)
+        for path in self.stowed or []:
+            found = self.find(Path(path).expanduser().absolute(), stowed,
+                              archive)
+            if found not in chosen:
+                chosen.append(found)
+        return chosen
+
+    def store(self, cabinet, stores: dict) -> Store:
+        """The cabinet's learned values store, read once per run (cabinets
+        can share a target, and so a store). Raises Filez4EvaError if it
+        can't be read."""
+        path = values_path(cabinet.targetdir)
+        key = os.path.normpath(path)
+        if key not in stores:
+            try:
+                data = read_store(path)
+            except (OSError, UnicodeDecodeError, yaml.YAMLError,
+                    ValueError) as error:
+                raise Filez4EvaError(
+                    f"Could not read learned values {path}: "
+                    f"{error}") from error
+            # A store that doesn't exist yet (or is empty) holds nothing to
+            # take out, so it is never written
+            before = path.read_text(encoding='utf-8') if data else None
+            stores[key] = Store(path, data, before)
+        return stores[key]
+
+    def check(self, document: Stowed, intake: Path, stores: dict) -> Plan:
+        """Check that nothing stands in the way of unstowing the
+        document, take its learned values out of its cabinet's store (in
+        memory), and return what unstowing it does. Raises Filez4EvaError
+        if something stands in the way."""
         results = document.data['results']
         review = confirmed(results, self.cabinets)
         if document.problem is not None:
             raise Filez4EvaError(
-                f"Can't tell where the transcript of {document.name} was "
-                f"stowed: {document.problem}")
+                f"Can't tell where its transcript was stowed: "
+                f"{document.problem}")
         where = f"where its sidecar {document.sidecar} says it was stowed"
         for stowed in (document.location, document.transcript):
             if stowed is not None and (stowed.is_symlink()
                                        or not stowed.is_file()):
                 raise Filez4EvaError(f"{stowed} is not {where}")
         path = intake / document.name
-        sidecar = sidecar_path(path)
         transcript = transcript_path(path)
-        for taken in (path, sidecar, transcript):
+        for taken in (path, sidecar_path(path), transcript):
             if taken.exists() or taken.is_symlink():
                 raise Filez4EvaError(
                     f"{taken} already exists in the intake")
         cabinet = self.cabinets[review['cabinet']]
-        store_path = values_path(cabinet.targetdir)
-        try:
-            store = read_store(store_path)
-        except (OSError, UnicodeDecodeError, yaml.YAMLError,
-                ValueError) as error:
-            raise Filez4EvaError(
-                f"Could not read learned values {store_path}: "
-                f"{error}") from error
-        # Kept to put back if a later step fails; a store that doesn't
-        # exist yet holds nothing to take out, so it is never written
-        before = store_path.read_text(encoding='utf-8') if store else None
-        forget = forget_values(store,
-                               learned_values(cabinet, review['data']))
+        store = self.store(cabinet, stores)
+        if forget_values(store.data,
+                         learned_values(cabinet, review['data'])):
+            store.changed = True
         data = dict(document.data, results={
             stage: result for stage, result in results.items()
             if stage != 'stow'})
+        return Plan(document, path, transcript, data)
 
+    def plan(self, documents: list, intake: Path) -> tuple:
+        """Check every document before anything changes (see check), and
+        that no two of them move from, or to, the same place. Return
+        (plans, stores). Raises Filez4EvaError naming the document if one
+        can't be unstowed."""
+        plans = []
+        stores = {}
+        sources = set()
+        targets = set()
+        for document in documents:
+            try:
+                plan = self.check(document, intake, stores)
+                moves = [(document.location, plan.path)]
+                if document.transcript is not None:
+                    moves.append((document.transcript, plan.transcript))
+                for source, target in moves:
+                    source = os.path.normpath(source)
+                    if source in sources:
+                        raise Filez4EvaError(
+                            f"{source} is where another document named "
+                            "was stowed too")
+                    sources.add(source)
+                for taken in (plan.path, sidecar_path(plan.path),
+                              plan.transcript):
+                    if taken in targets:
+                        raise Filez4EvaError(
+                            f"{taken} is wanted in the intake by another "
+                            "document named too")
+                    targets.add(taken)
+            except Filez4EvaError as error:
+                raise Filez4EvaError(
+                    f"Can't unstow {document.id}: {error}") from error
+            plans.append(plan)
+        return plans, [store for store in stores.values() if store.changed]
+
+    @staticmethod
+    def unstow(plans: list, stores: list):
+        """Move every document back to the intake, all or nothing: the
+        files and transcripts, then each new X.yml, then the learned values
+        stores, and last the archived sidecars. If any step fails, the
+        steps done are undone, for every document."""
         undo = []
+        current = None
         try:
-            move(document.location, path)
-            undo.append(lambda: move(path, document.location))
-            if document.transcript is not None:
-                move(document.transcript, transcript)
-                undo.append(lambda: move(transcript, document.transcript))
-            write_sidecar(path, data, exclusive=True)
-            undo.append(lambda: sidecar.unlink())
-            if forget:
-                save_store(store_path, store)
-                undo.append(lambda: write_atomically(store_path, before))
-            document.sidecar.unlink()
+            for plan in plans:
+                document = plan.document
+                current = document.id
+                move(document.location, plan.path)
+                undo.append(lambda p=plan: move(p.path, p.document.location))
+                if document.transcript is not None:
+                    move(document.transcript, plan.transcript)
+                    undo.append(lambda p=plan: move(
+                        p.transcript, p.document.transcript))
+                write_sidecar(plan.path, plan.data, exclusive=True)
+                undo.append(lambda p=plan: sidecar_path(p.path).unlink())
+            for store in stores:
+                current = f"learned values {store.path}"
+                save_store(store.path, store.data)
+                undo.append(lambda s=store: write_atomically(s.path,
+                                                             s.before))
+            for plan in plans:
+                current = plan.document.id
+                plan.document.sidecar.unlink()
+                undo.append(lambda p=plan: write_atomically(
+                    p.document.sidecar, p.document.text))
         except (OSError, yaml.YAMLError) as error:
             failed = []
             for step in reversed(undo):
@@ -246,24 +413,25 @@ class UnstowCommand(Filez4EvaCommand):
                     step()
                 except OSError as problem:
                     failed.append(str(problem))
-            message = f"Could not unstow {document.location}: {error}"
+            message = f"Could not unstow {current}: {error}; nothing was " \
+                "unstowed"
             if failed:
-                message += "; and could not undo every step: " + \
-                    '; '.join(failed)
+                message = f"Could not unstow {current}: {error}; and could " \
+                    "not undo every step: " + '; '.join(failed)
             raise Filez4EvaError(message) from error
-        return path
 
     @Filez4EvaCommand.wrap
     def execute(self):
-        given = Path(self.path).expanduser().absolute()
         intake = intake_path(self.app.config)
-        archive = intake / ARCHIVE
-        if not archive.is_dir():
-            self.find(given, archive)
-        with intake_lock(intake):
-            document = self.find(given, archive)
-            path = self.unstow(document, intake)
-        self.app.ui.send(f"Unstowed {document.location} to {path}",
-                         Emphasis.INFO)
-        self.status = 'Unstowed 1 file'
-        return path.name
+        # The lock is on the intake directory; with no intake nothing is
+        # stowed, so select raises the lookup error without it
+        with intake_lock(intake) if intake.is_dir() else nullcontext():
+            documents = self.select(intake)
+            plans, stores = self.plan(documents, intake)
+            self.unstow(plans, stores)
+        for plan in plans:
+            self.app.ui.send(
+                f"Unstowed {plan.document.location} to {plan.path}",
+                Emphasis.INFO)
+        self.status = f"Unstowed {files(len(plans))}"
+        return '\n'.join(plan.path.name for plan in plans)

@@ -3,18 +3,18 @@
 To have an AI model classify documents so they can be filed:
 
 ```bash
-filez4eva classify -c NAME ~/Scans
+filez4eva ingest ~/Scans
+filez4eva classify -c NAME
 ```
 
 `classify` works on documents in the [intake](configuration.md#intake), selected as in
-[Which documents, in what order](pipeline.md#which-documents-in-what-order): the new
-files given as the path, the documents already in the intake (no path), or
-the ones named with `--ingested`. New files are
-[ingested](ingest.md), and every document that needs it is
-[transcribed](transcribe.md), all before the first one is classified.
-So after `filez4eva classify -c NAME ~/Scans` every file that was in
-`~/Scans` is in the intake with its transcript `X.md` and its sidecar
-`X.yml`, and the documents already in the intake are left as they were.
+[Which documents, in what order](pipeline.md#which-documents-in-what-order): the
+documents in the intake (no IDs), or the ones named by ID. New files go
+through [`ingest`](ingest.md) first. Every document that needs it is
+[transcribed](transcribe.md) before the first one is classified. So after
+`filez4eva ingest ~/Scans` and `filez4eva classify -c NAME`, every file
+that was in `~/Scans` is in the intake with its transcript `X.md` and its
+sidecar `X.yml`.
 
 Each document's [cabinet](cabinets.md) is chosen just before it is
 classified, and saved as `results.given` in its sidecar; the model never
@@ -24,13 +24,13 @@ configured. **With several cabinets and no `-c`, `classify` prompts
 `Cabinet:` for each document**, before classifying it (see
 [How a document's cabinet is chosen](cabinets.md#how-a-documents-cabinet-is-chosen)).
 So to start `classify` and walk away, give the cabinet:
-`filez4eva classify -c NAME ~/Scans`. With `-c`, or a single cabinet,
+`filez4eva classify -c NAME`. With `-c`, or a single cabinet,
 `classify` never prompts.
 
 Values you already know for every document in the run can be given too,
 with `--date`, `--field NAME=VALUE` or a record on stdin (see
 [Given data](given-data.md)): e.g.
-`filez4eva classify -c accounts -d 20240213 ~/Scans`. They are saved with
+`filez4eva classify -c accounts -d 20240213`. They are saved with
 each document (`results.given.data`), and the model is asked only for the
 other fields. With the cabinet and every field given, nothing is asked of
 the model: the record is saved as reviewed (`results.review`, with
@@ -93,7 +93,7 @@ results:
 
 For each document it classifies, `classify` prints the document's path in
 the intake on stdout. The status on stderr counts the files, e.g.
-`Ingested 3 files | Transcribed 3 files | Classified 3 files`.
+`Transcribed 3 files | Classified 3 files`.
 
 Other rules:
 
@@ -101,10 +101,10 @@ Other rules:
   (counted as `Already classified 1 file`; if every document has it, the
   status is `Nothing to classify (1 file already classified)`). There is no
   option to classify it again.
-- `--only` classifies only documents that are already ingested and
-  transcribed; nothing is ingested or transcribed. Any other file is left
-  as it is, with a note on stderr (`Skipped FILE: not ingested yet` or
-  `Skipped FILE: not transcribed yet`), and counted in the status, e.g.
+- `--only` classifies only documents that are already transcribed;
+  nothing is transcribed. Any other document is left as it is, with a note
+  on stderr (`Skipped FILE: not transcribed yet`), and counted in the
+  status, e.g.
   `Skipped 1 file (not transcribed)`.
 - If a document fails (transcription or classification fails, the model's
   answer is missing a field, has a field value with no letters or digits,

@@ -62,9 +62,11 @@ class TestCommands(WizLibTestCase):
         self.assertLess(out.index('  ingest '), out.index('  stow '))
         self.assertLess(out.index('  stow '), out.index('To undo a stow'))
         self.assertLess(out.index('To undo a stow'), out.index('  unstow '))
-        self.assertIn('Main use: `filez4eva classify -c NAME ~/Scans`, '
-                      'then `filez4eva stow`. With several cabinets and no '
-                      '-c, classify prompts for each document\'s cabinet.',
+        self.assertIn('Main use: `filez4eva ingest ~/Scans`, then '
+                      '`filez4eva classify -c NAME`, then `filez4eva stow`. '
+                      'With several cabinets and no -c, classify prompts '
+                      'for each document\'s cabinet.', ' '.join(out.split()))
+        self.assertIn('Each stage but ingest takes IDs or nothing',
                       ' '.join(out.split()))
         for name in ['stow-file', 'scan-dir', 'process']:
             self.assertNotIn(name, out)
@@ -77,8 +79,7 @@ class TestCommands(WizLibTestCase):
                  'classify prompts for each document'),
                 ('review', 'Nothing is stowed'),
                 ('stow', 'Given data (--cabinet, --date, --field'),
-                ('unstow', 'Undo a stow. PATH is where a document, or its '
-                 'transcript, was stowed.')]:
+                ('unstow', 'Undo a stow. Name each document by its ID')]:
             with self.subTest(name=name):
                 out, _, code = start(name, '--help')
                 self.assertEqual(code, 0)
@@ -87,13 +88,20 @@ class TestCommands(WizLibTestCase):
                 out = ' '.join(out.split())
                 self.assertIn(text, out)
                 if name == 'unstow':
-                    self.assertIn('filez4eva review --again NAME', out)
+                    self.assertIn('filez4eva review --again ID', out)
+                    self.assertIn('--stowed PATH [PATH ...]', out)
+                    self.assertIn('it is an error: unstow never unstows '
+                                  'everything', out)
                 elif name != 'ingest':
-                    self.assertIn('Default: the documents already in the '
-                                  'intake', out)
-                    self.assertIn('a path in the intake is an error', out)
-                    self.assertIn('--ingested NAME (repeatable), just '
-                                  'those documents', out)
+                    self.assertIn('Default: every document in the intake',
+                                  out)
+                    self.assertIn('given IDs, just those documents in the '
+                                  'intake, in the order given', out)
+                    self.assertIn('New files go through `filez4eva ingest '
+                                  'PATH` first', out)
+                    self.assertIn('`filez4eva unstow ID` takes it back out',
+                                  out)
+                    self.assertNotIn('--ingested', out)
                     self.assertIn('act only on documents that have had '
                                   'every earlier stage', out)
                     self.assertIn('Progress: on stderr, a line before each '
@@ -143,11 +151,20 @@ class TestCommands(WizLibTestCase):
         self.assertIn('(ingest, transcribe, classify, review)',
                       ' '.join(out.split()))
 
-    def test_unstow_needs_a_path(self):
+    def test_unstow_needs_documents(self):
         out, err, code = start('unstow')
         self.assertEqual(out, '')
         self.assertEqual(code, 1)
-        self.assertIn('unstow needs a PATH', err)
+        self.assertIn('unstow needs the documents to unstow', err)
+        self.assertIn('it never unstows everything', err)
+
+    def test_ingested_flag_is_gone(self):
+        for name in ['transcribe', 'classify', 'review', 'stow']:
+            with self.subTest(name=name):
+                out, err, code = start(name, '--ingested', 'x')
+                self.assertEqual(code, 1)
+                self.assertIn('unrecognized arguments', err)
+                self.assertIn('--ingested x', err)
 
     def test_ingest_needs_a_path(self):
         out, err, code = start('ingest')

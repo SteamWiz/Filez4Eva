@@ -358,8 +358,8 @@ def document_text(transcript: str, ingest: dict, raw: bool = False) -> str:
 
 
 class ClassifyCommand(StageCommand):
-    """Classify new files (ingesting them first), the documents already in
-    the intake, or the ones named with --ingested, with Claude,
+    """Classify the documents in the intake, or the ones named by ID, with
+    Claude,
     transcribing them first if needed. Each document's cabinet, and any
     given field values, are saved first as results.given (see
     StageCommand.give); the model never picks the cabinet and is asked only
@@ -390,8 +390,8 @@ class ClassifyCommand(StageCommand):
         field given, the record is saved as reviewed with no model call
         (see Given data below).
 
-        Main use: `filez4eva classify -c NAME ~/Scans`, then
-        `filez4eva stow`."""
+        Main use: `filez4eva ingest ~/Scans`, then
+        `filez4eva classify -c NAME`, then `filez4eva stow`."""
     stage = 'classify'
     done = 'Classified'
     doing = CLASSIFY_DOING

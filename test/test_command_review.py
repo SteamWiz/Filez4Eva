@@ -16,6 +16,7 @@ from filez4eva.command.review_command import ReviewCommand
 from filez4eva.command.transcribe_command import format_transcript
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import values_path
+from test import documents, ingest, new_documents
 
 
 EXTRACT = 'filez4eva.command.classify_command.extract'
@@ -130,19 +131,24 @@ class ReviewTestCase(WizLibTestCase):
             'memories': {'target': str(self.memories),
                          'pattern': '{date.year}/{event}/{date}-{part}'}})
 
-    def run_command(self, path=None, keys='', answers=(), config=None,
-                    result=RESULT, extract=None, transcribe=None, stdin='',
-                    **vals):
-        """Run command_class (review) directly with fake config, menu keys
-        (one character each), answers to the text prompts and stdin text
-        (none by default, so a record piped to the test run is never
-        read). Return (output, command, get_text mock, extract mock,
+    def run_command(self, path=None, new=None, keys='', answers=(),
+                    config=None, result=RESULT, extract=None,
+                    transcribe=None, stdin='', **vals):
+        """Run command_class (review) directly on path (one document, or a
+        list; any form of ID), or on new files (new: a file or directory,
+        ingested first, as with `filez4eva ingest`), with fake config,
+        menu keys (one character each), answers to the text prompts and
+        stdin text (none by default, so a record piped to the test run is
+        never read). Return (output, command, get_text mock, extract mock,
         transcribe mock); stderr is kept in self.err, also when the command
         raises."""
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(**(config or self.config()))
-        command = self.command_class(
-            app, path=None if path is None else str(path), **vals)
+        if new is not None:
+            # New files go through ingest first, then the stage command
+            # names them
+            path = new_documents(new, self.intake)
+        command = self.command_class(app, documents=documents(path), **vals)
         effect = {'side_effect': extract} if extract \
             else {'return_value': result}
         teffect = {'side_effect': transcribe} if transcribe \
@@ -175,7 +181,7 @@ class ReviewTestCase(WizLibTestCase):
 
 
 class TestReviewSelection(ReviewTestCase):
-    """AC 1: a file, a directory (top level only) or the intake, running
+    """Documents named by ID (#116) or the intake, running
     the earlier stages first"""
 
     def test_no_path_is_the_intake(self):
@@ -190,7 +196,7 @@ class TestReviewSelection(ReviewTestCase):
 
     def test_file_outside_intake_runs_earlier_stages(self):
         source = self.make('Scan 1.PDF')
-        out, command, _, e, t = self.run_command(source, keys='c',
+        out, command, _, e, t = self.run_command(new=source, keys='c',
                                                  answers=ANSWERS)
         document = self.intake / f'{STAMP}.pdf'
         self.assertFalse(source.exists())
@@ -200,7 +206,7 @@ class TestReviewSelection(ReviewTestCase):
         self.assertEqual(list(self.results(document)), [
             'ingest', 'transcribe', 'given', 'classify', 'review'])
         self.assertEqual(
-            command.status, 'Ingested 1 file | Transcribed 1 file | '
+            command.status, 'Transcribed 1 file | '
             'Classified 1 file | Reviewed 1 file')
 
     def test_directory_top_level_only(self):
@@ -209,7 +215,7 @@ class TestReviewSelection(ReviewTestCase):
         self.make('.hidden')
         self.make('inner.pdf', where=self.source / 'sub')
         out, command, _, e, _ = self.run_command(
-            self.source, keys='cc', answers=ANSWERS + ANSWERS)
+            new=self.source, keys='cc', answers=ANSWERS + ANSWERS)
         self.assertEqual(out.splitlines(), [
             str(self.intake / f'{STAMP}.pdf'),
             str(self.intake / f'{SECOND}.pdf')])
@@ -226,27 +232,22 @@ class TestReviewSelection(ReviewTestCase):
         self.assertEqual(command.status,
                          'Classified 1 file | Reviewed 1 file')
 
-    def test_document_given_with_ingested(self):
+    def test_document_given_by_id(self):
         document = self.make_document()
         self.make_document(f'{SECOND}.pdf')
         out, command, _, _, _ = self.run_command(
-            keys='c', answers=ANSWERS, ingested=[document.name])
+            keys='c', answers=ANSWERS, path=STAMP)
         self.assertEqual(out, str(document))
         self.assertNotIn('review', self.results(self.intake /
                                                 f'{SECOND}.pdf'))
 
-    def test_bad_config_fails_before_anything_moves(self):
-        source = self.make('scan.pdf')
+    def test_bad_config_fails_before_anything_changes(self):
+        document = self.make_document(classify=None, transcript=None)
+        before = Path(f'{document}.yml').read_text()
         with self.assertRaisesRegex(Filez4EvaError, 'No target'):
-            self.run_command(source, config={
+            self.run_command(STAMP, config={
                 'filez4eva_intake': str(self.intake)})
-        self.assertTrue(source.is_file())
-
-    def test_empty_directory(self):
-        out, command, _, _, _ = self.run_command(self.source)
-        self.assertEqual(out, '')
-        self.assertEqual(command.status,
-                         f'Nothing to review: no files in {self.source}')
+        self.assertEqual(Path(f'{document}.yml').read_text(), before)
 
     def test_everything_already_reviewed(self):
         review = {'at': AT, 'cabinet': 'default', 'data': DATA}
@@ -482,12 +483,6 @@ class TestReviewOnly(ReviewTestCase):
             command.status, 'Reviewed 1 file | Skipped 1 file (not '
             'classified) | Skipped 1 file (not transcribed)')
 
-    def test_only_skips_files_not_ingested(self):
-        source = self.make('scan.pdf')
-        _, command, _, _, _ = self.run_command(source, only=True)
-        self.assertTrue(source.is_file())
-        self.assertIn(f'Skipped {source}: not ingested yet', self.err)
-
 
 class TestReviewFailures(ReviewTestCase):
     """AC 8: a failure is reported, the run carries on, and the exit code
@@ -504,7 +499,7 @@ class TestReviewFailures(ReviewTestCase):
                 raise value
             return value
         with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
-            self.run_command(self.source, keys='c', answers=ANSWERS,
+            self.run_command(new=self.source, keys='c', answers=ANSWERS,
                              transcribe=transcribe)
         self.assertIn('Failed to review', self.err)
         self.assertIn('Transcription failed: nope', self.err)
@@ -535,7 +530,7 @@ class TestReviewFailures(ReviewTestCase):
         self.assertEqual(self.results(document)['review']['data'], DATA)
 
     def test_exit_code_from_app(self):
-        self.make('a.pdf')
+        ingest(self.make('a.pdf'), self.intake)
         code = 0
         with patch(EXTRACT, return_value=RESULT), \
                 patch(TRANSCRIBE, side_effect=APIError('nope')), \
@@ -547,8 +542,7 @@ class TestReviewFailures(ReviewTestCase):
                      "  doctypes:\n    receipt:\n")
             cf.flush()
             try:
-                Filez4EvaApp.start('--config', cf.name, 'review',
-                                   str(self.source))
+                Filez4EvaApp.start('--config', cf.name, 'review', STAMP)
             except SystemExit as exit:
                 code = exit.code
             e.seek(0)
@@ -605,7 +599,8 @@ class TestReviewCabinet(ReviewTestCase):
                            'part': 'photo'},
                   'doctype': 'other', 'summary': 'Photo'}
         _, command, gt, e, _ = self.run_command(
-            source, keys='c', answers=['20261002', 'grandma-bday', 'photo'],
+            new=source, keys='c',
+            answers=['20261002', 'grandma-bday', 'photo'],
             config=self.two_cabinets(), result=memory, cabinet='memories')
         e.assert_called_once()
         self.assertNotIn('Cabinet: ', [p[0] for p in self.prompts(gt)])
@@ -620,7 +615,7 @@ class TestReviewCabinet(ReviewTestCase):
                            'part': 'photo'},
                   'doctype': 'other', 'summary': 'Photo'}
         _, _, gt, e, _ = self.run_command(
-            source, keys='c',
+            new=source, keys='c',
             answers=['memories', '20261002', 'grandma-bday', 'photo'],
             config=self.two_cabinets(), result=memory)
         # The cabinet prompt has no pre-filled value: the model proposes
@@ -902,7 +897,7 @@ class TestReviewGivenData(ReviewTestCase):
     def test_classify_with_given_date_then_review_shows_given(self):
         source = self.make('Scan 1.PDF')
         out, command, gt, e, _ = self.run_command(
-            source, keys='c', date='20240213', cabinet='default',
+            new=source, keys='c', date='20240213', cabinet='default',
             result={'data': {'account': 'amazon', 'part': 'receipt'},
                     'doctype': 'receipt', 'summary': 'A receipt'})
         gt.assert_not_called()
@@ -915,7 +910,7 @@ class TestReviewGivenData(ReviewTestCase):
         self.assertEqual(self.results(document)['review'], {
             'at': AT, 'cabinet': 'default',
             'data': dict(DATA, date='20240213')})
-        self.assertEqual(command.status, 'Ingested 1 file | Transcribed 1 '
+        self.assertEqual(command.status, 'Transcribed 1 '
                          'file | Classified 1 file | Reviewed 1 file')
 
     def test_given_value_shown_over_a_classified_one(self):
@@ -1023,7 +1018,7 @@ class TestReviewLearnedValues(ReviewTestCase):
             self.make(name)
         answers = ['20261002', 'Telus', 'statement']
         _, command, gt, e, _ = self.run_command(
-            self.source, keys='uu', answers=answers * 2)
+            new=self.source, keys='uu', answers=answers * 2)
         # Classified one at a time, each after the one before was reviewed
         self.assertEqual(e.call_count, 2)
         instructions = [c.kwargs['instructions'] for c in e.call_args_list]
@@ -1035,7 +1030,7 @@ class TestReviewLearnedValues(ReviewTestCase):
             ('Account: ', ['amazon', 'telus'], 'amazon')])
         self.assertEqual(self.store()['account']['telus'],
                          {'count': 2, 'last_used': date.today().isoformat()})
-        self.assertEqual(command.status, 'Ingested 2 files | Transcribed 2 '
+        self.assertEqual(command.status, 'Transcribed 2 '
                          'files | Classified 2 files | Reviewed 2 files')
 
     def test_confirm_records(self):
@@ -1094,15 +1089,16 @@ class TestReviewManual(ReviewTestCase):
     """#100: review --manual skips transcribe and classify and goes
     straight to the field prompts, blank or with the given values"""
 
-    def run_manual(self, path=None, **kwargs):
+    def run_manual(self, path=None, new=None, **kwargs):
         """Run with --manual and an AI that fails if called"""
-        return self.run_command(path, manual=True, transcribe=AssertionError,
+        return self.run_command(path, new, manual=True,
+                                transcribe=AssertionError,
                                 extract=AssertionError, **kwargs)
 
     def test_new_file(self):
         # AC 2, 3, 5: ingested, prompted blank, reviewed; no AI, no key
         source = self.make('Scan 1.PDF')
-        out, command, gt, e, t = self.run_manual(source, keys='c',
+        out, command, gt, e, t = self.run_manual(new=source, keys='c',
                                                  answers=ANSWERS)
         document = self.intake / f'{STAMP}.pdf'
         e.assert_not_called()
@@ -1118,7 +1114,7 @@ class TestReviewManual(ReviewTestCase):
         self.assertEqual(results['given'], {'at': AT, 'cabinet': 'default'})
         self.assertEqual(self.intake_names(),
                          [f'{STAMP}.pdf', f'{STAMP}.pdf.yml'])
-        self.assertEqual(command.status, 'Ingested 1 file | Reviewed 1 file')
+        self.assertEqual(command.status, 'Reviewed 1 file')
         for line in ['Date: (none)', 'Date: 20261002', 'Account: amazon',
                      'Reviewed']:
             self.assertIn(line, self.err)
@@ -1136,7 +1132,7 @@ class TestReviewManual(ReviewTestCase):
         # AC 4: transcribe can't handle a zip; manual review doesn't need it
         source = self.source / 'bundle.zip'
         source.write_bytes(b'PK\x03\x04\x00\xff\x00')
-        out, command, _, _, _ = self.run_manual(source, keys='c',
+        out, command, _, _, _ = self.run_manual(new=source, keys='c',
                                                 answers=ANSWERS)
         document = self.intake / f'{STAMP}.zip'
         self.assertEqual(out, str(document))
@@ -1148,7 +1144,7 @@ class TestReviewManual(ReviewTestCase):
         document = self.make_document(classify=None, transcript=None)
         self.run_manual(keys='c', answers=ANSWERS)
         self.command_class = TranscribeCommand
-        _, command, _, _, t = self.run_command(ingested=[document.name])
+        _, command, _, _, t = self.run_command(STAMP)
         t.assert_called_once()
         self.assertEqual(command.status, 'Transcribed 1 file')
         results = self.results(document)
@@ -1368,10 +1364,32 @@ class TestReviewAgain(ReviewTestCase):
         self.assertEqual(out, str(document))
         self.assertNotIn('review', self.results(other))
 
-    def test_path_to_the_document(self):
-        document = self.reviewed()
-        out, _, _, _, _ = self.run_command(keys='c', again=str(document))
-        self.assertEqual(out, str(document))
+    def test_every_form_of_id(self):
+        # AC 9: --again takes any form from AC 1
+        for form in [STAMP, f'{STAMP}.pdf', f'{STAMP}.pdf.md',
+                     f'{STAMP}.pdf.yml', 'intake', 'intake.md',
+                     'intake.yml']:
+            with self.subTest(form=form):
+                document = self.reviewed()
+                if form.startswith('intake'):
+                    form = str(document) + form[len('intake'):]
+                out, command, _, _, _ = self.run_command(keys='c',
+                                                         again=form)
+                self.assertEqual(out, str(document))
+                self.assertEqual(command.status, 'Reviewed 1 file')
+                for path in self.intake.iterdir():
+                    path.unlink()
+
+    def test_stowed_document(self):
+        self.reviewed()
+        archive = self.intake / 'archive'
+        archive.mkdir()
+        sidecar = archive / f'{SECOND}.pdf.yml'
+        sidecar.write_text('results: {}')
+        with self.assertRaisesRegex(
+                Filez4EvaError, f'--again {SECOND} is stowed .*`filez4eva '
+                f'unstow {SECOND}` takes it back out'):
+            self.run_command(again=SECOND)
 
     def test_recorded_from_given_data_is_classified_first(self):
         # A review recorded straight from complete given data has no
@@ -1478,15 +1496,16 @@ class TestReviewAgain(ReviewTestCase):
         document = self.reviewed()
         before = self.sidecar(document)
         with self.assertRaisesRegex(
-                Filez4EvaError, '--again nope.pdf: not a document ingested '
-                'in the intake'):
+                Filez4EvaError, '--again nope.pdf: no such document in the '
+                'intake'):
             self.run_command(again='nope.pdf')
         self.assertEqual(self.sidecar(document), before)
 
     def test_outside_intake(self):
         source = self.make('scan.pdf')
-        with self.assertRaisesRegex(Filez4EvaError, '--again .*: not a '
-                                    'document ingested'):
+        with self.assertRaisesRegex(Filez4EvaError, '--again .* is not an '
+                                    'ingested document; new files go through '
+                                    'ingest'):
             self.run_command(again=str(source))
         self.assertTrue(source.is_file())
 
@@ -1494,17 +1513,18 @@ class TestReviewAgain(ReviewTestCase):
         document = self.make_document()
         before = self.sidecar(document)
         with self.assertRaisesRegex(
-                Filez4EvaError, f'{STAMP}.pdf has no saved review to '
-                're-open'):
+                Filez4EvaError, f'--again {STAMP}.pdf: {STAMP} has no saved '
+                f'review to re-open \\(filez4eva review {STAMP} reviews '
+                'it\\)'):
             self.run_command(again=document.name, extract=AssertionError)
         self.assertEqual(self.sidecar(document), before)
 
-    def test_not_with_a_path_ingested_or_only(self):
+    def test_not_with_other_ids_or_only(self):
         document = self.reviewed()
         before = self.sidecar(document)
         source = self.make('scan.pdf')
-        for vals, label in [({'path': source}, 'a path'),
-                            ({'ingested': [document.name]}, '--ingested'),
+        for vals, label in [({'path': source}, 'other IDs'),
+                            ({'path': STAMP}, 'other IDs'),
                             ({'only': True}, '--only')]:
             with self.subTest(label=label):
                 with self.assertRaisesRegex(
@@ -1544,8 +1564,8 @@ class TestReviewAgain(ReviewTestCase):
         out, _, code = start('review', '--help')
         self.assertEqual(code, 0)
         out = ' '.join(out.split())
-        self.assertIn('--again NAME re-open the saved review', out)
-        self.assertIn('Again: with --again NAME', out)
+        self.assertIn('--again ID re-open the saved review', out)
+        self.assertIn('Again: with --again ID', out)
         for name in ['classify', 'stow']:
             with self.subTest(name=name):
                 out, _, _ = start(name, '--help')

@@ -28,9 +28,8 @@ date and a title, keeping their extension:
 ## Intake
 
 The intake is the directory where documents wait between stages. `ingest`
-(or any other command, given a file outside the intake) moves files into
-it. Given no path, the stage commands work on the documents already in it
-(or, with `--ingested NAME`, on the ones named). It is set with the
+moves files into it. Given no IDs, the stage commands work on the
+documents in it (or on the ones named by ID). It is set with the
 optional `intake` key:
 
 ```yaml

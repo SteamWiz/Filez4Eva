@@ -19,6 +19,12 @@ see [Progress output](pipeline.md#progress-output)). For example, at 14:03:07.04
 | `Scan 10.14.03.pdf` | `20261025-140307-042.pdf`      |
 | `README`            | `20261025-140307-042`          |
 
+From then on, the document is known by its **ID**, the stamp at the start
+of its name (`20261025-140307-042` in each example above): the stage
+commands, `review --again` and `unstow` name documents by ID (see
+[Which documents, in what order](pipeline.md#which-documents-in-what-order)).
+`ingest` is the only command that takes new files.
+
 - Extensions are the trailing suffixes that are 1-5 letters or digits and
   contain at least one letter, so `.03` and `.123` are not extensions, and
   nor is anything before them.
