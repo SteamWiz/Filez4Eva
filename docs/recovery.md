@@ -1,5 +1,49 @@
 # Recovery
 
+## Finding what is in the intake
+
+A document can stay in the intake part-way through the pipeline: a run
+stopped with `--through`, a run with no terminal that stopped before
+review, a skip or quit at review, or a stage that failed. To see what is
+there and how far each document got, run `list`:
+
+```bash
+filez4eva list
+```
+
+```text
+20261025-140307-042  pdf  -         ingest
+20261025-140512-310  jpg  -         transcribe  Receipt from the hardware store
+20261026-090114-007  pdf  accounts  classify    Invoice 1234
+20261026-090117-552  txt  notes     review      Shopping list
+20261027-181502-900  pdf  -         ?
+```
+
+One line per document in the intake, oldest first (in ID order), with:
+
+- its ID (see
+  [Which documents, in what order](pipeline.md#which-documents-in-what-order));
+- its file type: the extension of the original file (e.g. `pdf`), or `-`
+  if it has none;
+- its cabinet, once one is saved (given, or chosen at classify), or `-`;
+- the last stage it completed: `ingest`, `transcribe`, `classify` or
+  `review`;
+- once it is transcribed, its heading: the first heading in its transcript
+  `X.md` (or a [text document](transcribe.md#text-documents)'s own text),
+  else its first line of text, shortened to fit the line.
+
+On stderr, a count follows (e.g. `5 files in the intake`).
+A document whose `X.yml` sidecar is missing or can't be read is still
+listed, with `?` as its stage (and its type from its name in the intake);
+the rest of the list prints as usual. Stowed documents are not listed. An
+empty intake prints `Intake is empty`. `list` changes nothing (no file,
+sidecar or learned value) and calls no AI model; it fails only if the
+intake itself can't be read (e.g. it doesn't exist yet).
+
+To carry a document on, name its ID to the stage command after its last
+stage, e.g. `filez4eva review 20261026-090114-007` (or run the stage
+command with no IDs to take every document that hasn't had that stage).
+
 ## Reviewing a document again
 
 To change the record of a document that was already reviewed, name it to

@@ -18,8 +18,8 @@ class Filez4EvaApp(WizApp):
     stages = ('ingest', 'transcribe', 'classify', 'review', 'stow')
 
     # Every command, as listed in `filez4eva --help`: the stages, then
-    # unstow, which undoes a stow
-    commands = stages + ('unstow',)
+    # unstow, which undoes a stow, then list, which shows the intake
+    commands = stages + ('unstow', 'list')
 
     @classmethod
     def initialize(cls):
@@ -29,8 +29,8 @@ class Filez4EvaApp(WizApp):
             command = cls.base.family_member('name', name)
             return f"  {name:<12}{command.summary}"
         stages = [line(name) for name in cls.stages]
-        others = [line(name) for name in cls.commands
-                  if name not in cls.stages]
+        undo = line('unstow')
+        show = line('list')
         cls.parser.formatter_class = RawDescriptionHelpFormatter
         cls.parser.description = '\n'.join([
             'Shift scans, photos and other files into structured folders,',
@@ -47,7 +47,8 @@ class Filez4EvaApp(WizApp):
             'To file a stowed document again with other values, name it',
             'to a stage command: `filez4eva review ID`, or `filez4eva',
             'review --stowed PATH` (where it was stowed), re-opens its',
-            'review and stows it again. To undo a stow:', '', *others, '',
+            'review and stows it again. To undo a stow:', '', undo, '',
+            'To see what is in the intake:', '', show, '',
             'Main use: `filez4eva ingest ~/Scans` files every new scan,',
             'reviewing each one. Unattended: `filez4eva ingest --through',
             'classify -c NAME ~/Scans`, then `filez4eva review` later.', '',

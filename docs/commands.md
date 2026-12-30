@@ -92,3 +92,11 @@ at least one must be named:
   one or more, so a shell glob works (`--stowed ~/Filed/2026/amazon/*.pdf`).
   Can be combined with IDs, given before `--stowed` (everything after it
   is taken as a path)
+
+list command, which shows what is in the intake and changes nothing (see
+[Finding what is in the intake](recovery.md#finding-what-is-in-the-intake)):
+takes no arguments; prints one line per document in the intake (ingested,
+not yet stowed), oldest first, with its ID, file type, cabinet (`-` if
+none), the last stage it completed (`?` if its sidecar is missing or
+can't be read) and, once transcribed, its heading, e.g.
+`20261025-140307-042  pdf  accounts  classify  Invoice 1234`
