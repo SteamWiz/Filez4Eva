@@ -5,15 +5,35 @@
 A document goes through five stages: **ingest**, **transcribe**,
 **classify**, **review** and **stow**. Each stage has a command, and every
 stage command means "this stage and everything after it": it runs its own
-stage, then every later one, through stow.
+stage, then every later one, through stow. It **never runs an earlier
+stage**: a stage command only takes documents that have reached its stage.
 
 - `filez4eva ingest ~/Desktop/bill.pdf` takes a new file all the way: it is
   ingested, transcribed, classified, reviewed and stowed.
 - `filez4eva ingest ~/Scans` does the same for every new file in a folder.
-- `filez4eva review` reviews every document in the intake that needs it,
-  and stows each one as soon as it's confirmed.
-- `filez4eva stow` stows every document in the intake, transcribing,
-  classifying and reviewing it first where needed.
+- `filez4eva review` reviews every classified document in the intake, and
+  stows each one as soon as it's confirmed. It never transcribes or
+  classifies anything.
+- `filez4eva stow` stows every document in the intake that is ready to
+  stow (reviewed, or with [complete given data](given-data.md)), and leaves
+  the rest alone.
+
+A document is **at** a stage when every stage before it is done, or isn't
+needed:
+
+- transcribe isn't needed for a file of a type transcribe can't handle
+  (e.g. `.docx`), in a run that goes on to review: it is filed by hand at
+  review. Nor is it needed under `--manual`, or for a document already
+  reviewed (when the command is `review` or `stow`);
+- classify isn't needed for such a file either, under `--manual`, for a
+  document already reviewed, or when the [given data](given-data.md) is
+  complete;
+- review isn't needed when the given data is complete (the record is saved
+  as reviewed without the menu).
+
+A document whose transcription failed has no transcript, so it isn't at
+classify, review or stow: `filez4eva transcribe` (or `transcribe ID`)
+tries it again. To see where each document is, run `filez4eva list`.
 
 **`--through STAGE`** stops each document after STAGE. It works on every
 stage command, `ingest` included, and STAGE is one of `ingest`,
@@ -59,11 +79,17 @@ its name in the intake, e.g. `20261025-140307-042` for
 
 Which documents a stage command works on:
 
-- **No IDs:** every document in the intake that doesn't have the command's
-  stage yet, each one carried from where it is through stow. Documents
-  already past that stage are left alone: `classify` doesn't touch
-  classified documents, `review` doesn't touch reviewed ones, and `stow`
-  takes every document in the intake. The documents in the intake are the
+- **No IDs:** every document in the intake at the command's stage that
+  doesn't have it yet, each one carried from there through stow. Documents
+  that haven't reached the stage are left alone (no earlier stage runs),
+  and so are documents already past it: `classify` takes only transcribed
+  documents and doesn't touch classified ones, `review` never transcribes
+  or classifies, and `stow` takes only documents ready to stow. `review`
+  also takes every document **reviewed already but still in the intake**
+  (e.g. one that failed to stow), and re-opens its review as `review ID`
+  does (see
+  [Recovering a document that failed to stow](recovery.md#recovering-a-document-that-failed-to-stow)).
+  The documents in the intake are the
   files there with an `X.yml` sidecar (`X.yml` and the transcript `X.md`
   belong to `X` and are not documents themselves). A file in the intake
   with no sidecar (one dropped in by hand) is left alone, with a note on
@@ -82,12 +108,15 @@ Which documents a stage command works on:
   - `review ID` re-opens its review (see
     [Reviewing a document again](recovery.md#reviewing-a-document-again)),
     then stows it;
-  - `stow ID` stows it, reviewing it first if it has no review.
+  - `stow ID` stows it.
 
-  Stages the document is missing before the named one run first, e.g.
-  `review ID` on a document that was never classified classifies it first.
-  The old results stay in its sidecar until new ones are saved, so quitting
-  or skipping at review leaves its review as it was.
+  A document in the intake that hasn't reached the command's stage
+  **fails**, untouched: no earlier stage runs. The message names the stage
+  it needs next and the command to run, e.g.
+  `Failed to review 20261025-140307-042.pdf: Not classified yet: run filez4eva classify 20261025-140307-042`,
+  and the run carries on with the other documents (and exits non-zero at
+  the end). The old results stay in its sidecar until new ones are saved,
+  so quitting or skipping at review leaves its review as it was.
 
   Each ID can be given as any of:
   - the ID (`20261025-140307-042`);
@@ -150,9 +179,10 @@ message saying `filez4eva unstow ID` takes it out of storage instead:
 The order of work:
 
 1. **Ingest** (`ingest` only): every new file is moved into the intake.
-2. **Transcribe, in one batch:** every selected document that still needs
-   a transcript is transcribed before any later stage starts on any
-   document. A reviewed document needs no transcript to be stowed.
+2. **Transcribe, in one batch** (`ingest` and `transcribe` only): every
+   selected document that still needs a transcript is transcribed before
+   any later stage starts on any document. A reviewed document needs no
+   transcript to be stowed.
 3. **One document at a time:** each document then goes through its
    remaining stages, classify, review and stow (up to `--through`), before
    the next document starts. Before a document is classified, its cabinet
@@ -161,23 +191,24 @@ The order of work:
    So file 1 is classified, reviewed and stowed, then file 2 is
    classified, reviewed and stowed, and so on.
 
-With no IDs, the most advanced documents come first in step 3: those
-already reviewed, then those classified, then those only transcribed, in
-name order within each group. So `filez4eva stow` first stows the documents
-already reviewed, then reviews and stows the classified ones, then
-classifies, reviews and stows the rest. With IDs (and for `ingest`), the
-order given.
+With no IDs, the most advanced documents come first in step 3, in name
+order within each group. So `filez4eva review` first re-opens the reviews
+of documents still in the intake, then reviews the classified ones. With
+IDs (and for `ingest`), the order given.
 
-If there is nothing to do (no documents, or every one is already past the
-command's stage), the command says so on stderr and exits 0, e.g.
-`Nothing to classify (2 files already classified)` or
+If there is nothing to do (no documents, or none at the command's stage),
+the command says so on stderr and exits 0, e.g.
+`Nothing to classify (2 files already classified)`,
+`Nothing to stow (3 files at an earlier stage)` or
 `Nothing to stow: the intake is empty`.
 
 Quitting or failing part-way: a document in the intake keeps the stages it
 finished. Quitting at review ends the run; skipping a document moves on to
-the next one; a document that fails at any stage is reported on stderr and
-drops out of the run, which carries on with the others (and exits
-non-zero at the end).
+the next one; a document that fails at any stage is reported on stderr,
+naming the stage that failed (e.g. `Failed to stow 20261025-140307-042.pdf:
+File already exists at ...`, or `Failed to classify ...`), and drops out of
+the run, which carries on with the others (and exits non-zero at the end,
+e.g. `1 of 3 files failed`).
 
 To see which documents are left in the intake and the last stage each one
 completed, run `filez4eva list` (see

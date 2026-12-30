@@ -28,7 +28,7 @@ its stage **and every later one**, through stow (see
 | [`transcribe`](transcribe.md) | Transcribes each document to Markdown, `X.md`, with an AI model ([text documents](transcribe.md#text-documents) are their own transcript) | Only at the later stages |
 | [`classify`](classify.md) | Has an AI model propose a value for each field of the document's cabinet that isn't [given](given-data.md), for each document | For a document's cabinet, with several cabinets and no `-c` |
 | [`review`](review.md) | Shows each proposed record, to confirm, update or redo with another cabinet | Yes, unless every value is [given](given-data.md) |
-| [`stow`](stow.md) | Moves each confirmed document and its transcript (if it has one) into its cabinet, named by the cabinet's pattern | For documents not yet reviewed, unless every value is [given](given-data.md) |
+| [`stow`](stow.md) | Moves each confirmed document and its transcript (if it has one) into its cabinet, named by the cabinet's pattern | No: it takes only documents already reviewed (or with every value [given](given-data.md)) |
 
 `--through STAGE` stops each document after STAGE, e.g.
 `--through classify` for no review.
@@ -76,16 +76,18 @@ How the stages fit together:
   ID.** The ID is the stamp at the start of its name in the intake, e.g.
   `20261025-140307-042` for `20261025-140307-042.pdf`. `transcribe`,
   `classify`, `review` and `stow` (the stage commands) work on the
-  documents in the intake that don't have their stage yet, or on the ones
-  named by ID (its name in the intake, or its transcript's or sidecar's, or
+  documents in the intake at their stage, or on the ones named by ID (its name in the intake, or its transcript's or sidecar's, or
   a path to any of those, works too). See
   [Which documents, in what order](pipeline.md#which-documents-in-what-order).
-- **Everything forward.** Each command runs its stage, any earlier stage a
-  document hasn't had yet, and every later stage, so `filez4eva stow`
-  alone transcribes, classifies, reviews and stows every document in the
-  intake, and `filez4eva review` reviews and stows the ones not reviewed
-  yet. Transcription is done for every document first, in one batch; the
-  later stages then go one document at a time.
+- **Everything forward, never backwards.** Each command runs its stage and
+  every later stage, never an earlier one: `filez4eva review` reviews and
+  stows the classified documents (and re-opens the review of any still in
+  the intake, e.g. one that failed to stow), and `filez4eva stow` stows
+  the reviewed ones. A document that hasn't reached a command's stage is
+  left alone; named by ID, it fails with the command to run next (e.g.
+  `Not classified yet: run filez4eva classify ID`). `ingest` takes a new
+  file through every stage. Transcription is done for every document
+  first, in one batch; the later stages then go one document at a time.
 - **Named documents start over from the named stage.** `classify ID`
   classifies the document again, then reviews and stows it; `review ID`
   re-opens its review, e.g. one that failed to stow because its

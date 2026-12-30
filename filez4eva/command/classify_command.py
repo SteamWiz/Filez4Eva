@@ -358,15 +358,15 @@ def document_text(transcript: str, ingest: dict, raw: bool = False) -> str:
 
 
 class ClassifyCommand(StageCommand):
-    """Classify the documents in the intake, or the ones named by ID, with
-    Claude, transcribing them first if needed, then take them on through
-    review and stow (see StageCommand.run). Each document's cabinet, and
-    any given field values, are saved first as results.given (see
-    StageCommand.give); the model never picks the cabinet and is asked only
-    for the fields not given. Records results.classify (doctype, summary and
-    field values for that cabinet) in each document's X.yml. With the
-    cabinet and every field given, the record is saved as results.review
-    instead, with no model call."""
+    """Classify the documents in the intake that are transcribed, or the
+    ones named by ID, with Claude (never transcribing anything), then take
+    them on through review and stow (see StageCommand.run). Each
+    document's cabinet, and any given field values, are saved first as
+    results.given (see StageCommand.give); the model never picks the
+    cabinet and is asked only for the fields not given. Records
+    results.classify (doctype, summary and field values for that cabinet)
+    in each document's X.yml. With the cabinet and every field given, the
+    record is saved as results.review instead, with no model call."""
 
     name = 'classify'
     summary = 'have an AI model propose field values for each cabinet'
@@ -375,9 +375,12 @@ class ClassifyCommand(StageCommand):
         of the cabinet's fields for each document, and record them as
         results.classify in its X.yml sidecar, then review and stow it
         (see Everything forward below). With --through classify, prints
-        each document's path. `filez4eva classify ID` classifies a
+        each document's path. With no IDs, it takes the documents that are
+        transcribed and not classified yet; it never transcribes one (see
+        Which documents below). `filez4eva classify ID` classifies a
         document again, with its saved cabinet and given data, then
-        reviews and stows it.
+        reviews and stows it; one not transcribed yet fails with the
+        command to run (filez4eva transcribe ID).
 
         The model is given the document's transcript X.md, or a text
         document's own text (it has no transcript), with its original

@@ -42,7 +42,14 @@ intake itself can't be read (e.g. it doesn't exist yet).
 
 To carry a document on, name its ID to the stage command after its last
 stage, e.g. `filez4eva review 20261026-090114-007` (or run the stage
-command with no IDs to take every document that hasn't had that stage).
+command with no IDs to take every document at that stage). A stage command
+never runs an earlier stage, so a document only moves on from where it
+is: one listed at `ingest` (e.g. its transcription failed) needs
+`filez4eva transcribe`, one at `transcribe` needs `filez4eva classify`, one
+at `classify` needs `filez4eva review`, and one at `review` (e.g. it failed
+to stow) `filez4eva review` or `filez4eva stow`. Naming a document to a
+later command fails it, unchanged, with the command to run, e.g.
+`Not classified yet: run filez4eva classify 20261025-140512-310`.
 
 ## Reviewing a document again
 
@@ -63,11 +70,12 @@ and you can name several. A document named to `review` has its review
 re-opened: it is shown as if it had never been reviewed, with the proposed
 record from `results.classify` (with the [given](given-data.md) values
 marked), then the usual menu (confirm, update, redo, skip, preview, delete,
-quit). A document that was never classified (e.g. one reviewed with
-`--manual`, or recorded from complete given data) is transcribed and
-classified first, as for any document without a review. Add `--manual` to
-re-review without the AI: the prompts start blank (or with the given
-values), as in [Filing without the AI](#filing-without-the-ai).
+quit). Nothing is transcribed or classified first: a document that was
+never classified (e.g. one reviewed with `--manual`, or recorded from
+complete given data) is reviewed as with `--manual`. Add `--manual` to
+re-review any document without the AI: the prompts start blank (or with
+the given values), as in [Filing without the AI](#filing-without-the-ai).
+To have the AI propose a record for it, use `classify ID`.
 
 - The confirmed or updated record replaces `results.review` in the sidecar,
   and the document is then stowed, as `review` stows every document it
@@ -82,8 +90,9 @@ values), as in [Filing without the AI](#filing-without-the-ai).
   data in the run (`--cabinet`, `--date`, `--field` or a record on stdin)
   must match its saved review, or the document fails; change the values
   at the menu instead. Complete given data never skips the menu for it.
-- `review` with no IDs never re-opens anything: it leaves reviewed
-  documents alone (`Nothing to review (1 file already reviewed)`).
+- `review` with no IDs re-opens the review of every document still in the
+  intake the same way (e.g. one that failed to stow), most advanced first,
+  along with the classified documents not reviewed yet.
 - An `ID` that matches no document is an error and nothing changes. A
   stowed document is taken out of storage and re-filed (see
   [Re-filing a document stowed with the wrong values](#re-filing-a-document-stowed-with-the-wrong-values)).
@@ -97,18 +106,25 @@ stows it. `transcribe ID` transcribes it again too.
 
 ## Recovering a document that failed to stow
 
-If `stow` fails for a document, e.g. with
-`File already exists at .../20261002-receipt.pdf` because another file
-already has its destination, the document stays in the intake with its
-review, and every `stow` fails it the same way. To give it a free
+If stowing fails for a document, e.g. with
+`Failed to stow 20261025-140307-042.pdf: File already exists at .../20261002-receipt.pdf`
+because another file already has its destination, the document stays in
+the intake with its review, at the `review` stage (as `filez4eva list`
+shows), and every `stow` fails it the same way. To give it a free
 destination, re-open its review and change the values (e.g. the part):
 
 ```bash
-filez4eva review 20261025-140307-042   # (u)pdate the values; then it is stowed
+filez4eva review                        # every document still to review, this one included
+filez4eva review 20261025-140307-042   # just this one
 ```
 
-The document is stowed with the new record as soon as you confirm it. If
-that stow fails too, `filez4eva stow 20261025-140307-042` tries again later
+Either way its review is re-opened with the usual menu: (u)pdate the
+values, and the document is stowed with the new record as soon as you
+confirm it. Until then (quit, skip, Ctrl-C), the old review stays.
+`review` with no IDs takes the documents in the intake that are reviewed
+already first, then the classified ones not reviewed yet; it never
+transcribes or classifies anything. If the new stow fails too,
+`filez4eva stow 20261025-140307-042` (or `filez4eva stow`) tries again later
 without reviewing it again.
 
 ## Re-filing a document stowed with the wrong values
@@ -263,7 +279,7 @@ filez4eva ingest --manual -c accounts ~/Desktop/bill.pdf
 or, for a document already in the intake:
 
 ```bash
-filez4eva stow --manual -c accounts 20261025-140307-042
+filez4eva review --manual -c accounts 20261025-140307-042
 ```
 
 The run prompts for each field of the `accounts` cabinet
@@ -272,8 +288,13 @@ record and the review menu, and on confirm stows the file. No model is
 called and no API key is needed, so any file type will do (e.g. a `.zip`
 that can't be transcribed).
 
-- **Which documents:** the same as without the flag: the new files for
-  `ingest`, the documents in the intake, or the ones named by ID.
+- **Which documents:** the new files for `ingest`, or the documents in the
+  intake (or the ones named by ID) at the command's stage; with
+  `--manual`, a document needs no transcript or classification to be at
+  review. `stow` never reviews: `stow --manual` stows a document that was
+  never transcribed or classified only when its
+  [given data](given-data.md) is complete (e.g.
+  `filez4eva stow --manual -c accounts -d 20261002 -f account=amazon -f part=receipt ID`).
 - **Cabinet:** chosen as usual: the one already saved for the document,
   `-c NAME`, the only cabinet, or a `Cabinet:` prompt.
 - **Prompts:** every field starts blank, except values
@@ -302,7 +323,10 @@ run that goes on to review (not `--through transcribe` or `classify`).
 A run that goes on to review (without `--manual`) files a document of a
 type that transcribe can't handle (e.g. `.docx`, `.heic`, or a binary file with no
 extension; see [Transcribing Files](transcribe.md)) the same way as
-`--manual`, instead of failing it. In the transcribe batch, it gets one line
+`--manual`, instead of failing it. It counts as needing neither
+transcription nor classification, so `review` and `stow` (and `classify`
+going on to review) take it in the intake. In the transcribe batch (or,
+for `classify`, `review` and `stow`, when the run starts), it gets one line
 on stderr:
 
 ```
@@ -320,6 +344,8 @@ usual.
 Only an unsupported file type falls back this way, since it can't change on
 a later run. Any other transcription error (an API or network error, a
 missing API key) fails the document as before, so a later run tries it
-again. A run that stops before review (`--through transcribe` or
-`--through classify`) still fails such a document as an unsupported file
-type.
+again. A `transcribe` (or `ingest`) run that stops before review
+(`--through transcribe` or `--through classify`) still fails such a
+document as an unsupported file type; `classify --through classify` leaves
+it alone, as not transcribed (and fails it, named by ID, with
+`Not transcribed yet`).

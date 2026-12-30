@@ -1,6 +1,6 @@
 # Stowing Files
 
-To review and stow every document in the intake:
+To stow every document in the intake that is ready to stow:
 
 ```bash
 filez4eva stow
@@ -8,15 +8,17 @@ filez4eva stow
 
 `stow` selects documents as in
 [Which documents, in what order](pipeline.md#which-documents-in-what-order): the
-documents in the [intake](configuration.md#intake) (no IDs), or the ones named by ID.
-New files go through [`ingest`](ingest.md) first. Every document that needs
-it is [transcribed](transcribe.md), all up front. Then the documents come
-one at a time: each is [classified](classify.md) and
-[reviewed](review.md) if it hasn't been, then stowed, before the next
-one starts. With no IDs, the most advanced come first: `filez4eva stow`
-stows the documents already reviewed (without asking), then reviews and
-stows the classified ones, then classifies, reviews and stows the rest.
-Every stage command ends with stow (see
+documents in the [intake](configuration.md#intake) that are ready to stow
+(no IDs), or the ones named by ID. A document is ready to stow when it is
+[reviewed](review.md), or its [given data](given-data.md) is complete
+(after it is [transcribed](transcribe.md), unless `--manual`). `stow` never
+runs an earlier stage: with no IDs, the documents not ready are left
+alone (`Nothing to stow (2 files at an earlier stage)` if none is ready),
+and a document named by ID that isn't ready fails, unchanged, with the
+command to run (e.g. `Not reviewed yet: run filez4eva review ID`). To
+review documents and stow them, run [`filez4eva review`](review.md), which
+stows each one as soon as it's confirmed. New files go through
+[`ingest`](ingest.md) first. Every stage command ends with stow (see
 [Everything forward](pipeline.md#everything-forward)), so the main use
 case is just:
 
@@ -37,7 +39,7 @@ has none saved yet; without it, and with several cabinets, `stow` prompts
 `Cabinet:` for each such document. A `--cabinet` that differs from the
 cabinet already saved for a document fails that document (e.g.
 `filez4eva classify --through classify -c accounts`, then
-`filez4eva stow -c memories`); the run carries on with the others.
+`filez4eva review -c memories`); the run carries on with the others.
 `--date`, `--field` and a record on stdin give values for every document
 too; with the cabinet and every field given, each document is stowed
 without the model or any prompt (see [Given data](given-data.md)).
@@ -45,18 +47,15 @@ without the model or any prompt (see [Given data](given-data.md)).
 To review and stow every file in a directory in one interactive pass,
 ingest it: `filez4eva ingest ~/Scans`. To stow just some documents in the
 intake, name them by ID:
-`filez4eva stow 20261025-140307-042 20261025-140307-043`. A run with no
-terminal stows the documents already reviewed (or with complete
-[given data](given-data.md)) and stops the rest before review (see
-[No terminal, no review](pipeline.md#no-terminal-no-review)).
+`filez4eva stow 20261025-140307-042 20261025-140307-043`. `stow` never
+prompts: every document it takes is stowed without asking, so it runs
+the same with no terminal.
 
-For each document that hasn't been reviewed, `stow` shows the proposed
-record and offers the same menu as [`review`](review.md): confirm,
-update, redo, skip, preview, delete or quit. A confirmed or updated
-document is stowed
-straight away, before the next one is shown. A document that was already
-reviewed is stowed without asking. A skipped document stays in the intake
-with its results, and the next `stow` offers it again.
+To review documents, use [`review`](review.md): it shows each proposed
+record with the menu (confirm, update, redo, skip, preview, delete or
+quit) and stows each confirmed or updated document straight away, before
+the next one is shown. A skipped document stays in the intake with its
+results, and the next `review` offers it again.
 
 Stowing a document:
 
@@ -79,7 +78,8 @@ The absolute destination path is printed on stdout (and, on stderr,
 script can capture it, e.g.
 `dest=$(filez4eva ingest -d 20240213 -f title=receipt file.pdf)`, or
 `dest=$(filez4eva stow -d 20240213 -f title=receipt ID)` for a document
-already in the intake (with
+already transcribed in the intake (for one only ingested,
+`dest=$(filez4eva transcribe -d 20240213 -f title=receipt ID)`) (with
 [complete given data](given-data.md), nothing else is printed on stdout and
 nothing is asked).
 
@@ -91,8 +91,9 @@ nothing is asked).
 - A reviewed document needs no transcript to be stowed (e.g. one reviewed
   with [`--manual`](recovery.md#filing-without-the-ai)): it isn't
   transcribed first.
-- If a document fails, the error is reported on stderr and the run carries
-  on with the next file. At the end, the documents that were stowed are
+- If a document fails, the error is reported on stderr, naming the stage
+  that failed (e.g. `Failed to stow 20261025-140307-042.pdf: File already exists at ...`),
+  and the run carries on with the next file. At the end, the documents that were stowed are
   printed and `stow` exits non-zero. If the file was stowed but its sidecar
   couldn't be archived, the error says where the file went.
 - The whole configuration (cabinets and doctypes) and the given data are

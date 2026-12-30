@@ -169,6 +169,18 @@ def unsupported(path: Path) -> UnsupportedFileType:
     return UnsupportedFileType(path)
 
 
+def cannot_transcribe(path: Path) -> bool:
+    """True if transcribe can't handle the file: it is neither a type the
+    model transcribes nor UTF-8 text (see unsupported). False if the file
+    is missing or can't be read (the stage that reads it reports that)."""
+    if not path.is_file() or transcribable(path):
+        return False
+    try:
+        return read_text(path) is None
+    except OSError:
+        return False
+
+
 def is_raw(results: dict) -> bool:
     """True if a document's results.transcribe says it is its own
     transcript (a text document: `raw: true`)"""

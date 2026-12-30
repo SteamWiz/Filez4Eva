@@ -61,6 +61,16 @@ class StowTestCase(ReviewTestCase):
         text = (self.archive / f'{name}.yml').read_text()
         return yaml.safe_load(text)['results']
 
+    def run_review(self, path=None, **kwargs):
+        """Run review through stow: #131: stow takes only documents
+        already reviewed, so a review then a stow is review's run"""
+        self.command_class = ReviewCommand
+        kwargs.setdefault('through', None)
+        try:
+            return self.run_command(path, **kwargs)
+        finally:
+            self.command_class = StowCommand
+
     def run_classify(self, path=None, **kwargs):
         self.command_class = ClassifyCommand
         try:
@@ -76,8 +86,8 @@ class StowTestCase(ReviewTestCase):
 
 
 class TestStowSelection(StowTestCase):
-    """Documents named by ID (#116) or the intake, running
-    the missing earlier stages first"""
+    """Documents named by ID (#116) or the intake; #131: only the ones
+    ready to stow, never running an earlier stage"""
 
     def test_no_path_is_the_intake(self):
         self.make_document(review=REVIEW)
@@ -154,10 +164,20 @@ class TestStowSelection(StowTestCase):
         gt.assert_not_called()
         self.assertNotIn('(c)onfirm', self.err)
 
-    def test_unreviewed_document_is_offered_then_stowed(self):
-        self.make_document()
-        out, command, _, _, _ = self.run_command(keys='c', answers=ANSWERS)
-        self.assertIn('(c)onfirm', self.err)
+    def test_unreviewed_document_is_left_alone(self):
+        # #131 AC 1: stow never reviews; review then stows it
+        document = self.make_document()
+        before = Path(f'{document}.yml').read_text()
+        out, command, gt, e, t = self.run_command()
+        gt.assert_not_called()
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertNotIn('(c)onfirm', self.err)
+        self.assertEqual(out, '')
+        self.assertEqual(command.status,
+                         'Nothing to stow (1 file at an earlier stage)')
+        self.assertEqual(Path(f'{document}.yml').read_text(), before)
+        out, command, _, _, _ = self.run_review(keys='c')
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
         self.assertEqual(self.archived()['review'], REVIEW)
@@ -172,7 +192,7 @@ class TestStowSelection(StowTestCase):
                 seen.append(self.stowed.is_file())
                 yield answer
 
-        self.run_command(keys='uu', answers=answers())
+        self.run_review(keys='uu', answers=answers())
         # The first document is in the cabinet before the second is asked
         self.assertEqual(seen, [False] * 3 + [True] * 3)
 
@@ -268,29 +288,46 @@ class TestStowSelection(StowTestCase):
 
     def test_two_documents_by_id(self):
         first = self.make_document(review=REVIEW)
-        second = self.make_document(f'{SECOND}.pdf', classify=None,
-                                    transcript=None)
+        second = self.make_document(f'{SECOND}.pdf', review=dict(
+            REVIEW, data=dict(DATA, date='20261003')))
         other = self.make_document('20261025-140307-044.pdf',
                                    review=dict(REVIEW, data=dict(
                                        DATA, date='20261005')))
         calls = []
-        with recording(calls, TranscribeCommand), \
-                recording(calls, ClassifyCommand), \
-                recording(calls, ReviewCommand), \
-                recording(calls, StowCommand):
+        with recording(calls, StowCommand):
             out, command, _, _, _ = self.run_command(
-                keys='u', answers=['20261003', 'amazon', 'receipt'],
                 path=[second.name, str(first)])
-        # In the order given, transcription first
-        self.assertEqual(calls, [
-            ('transcribe', second.name), ('classify', second.name),
-            ('review', second.name), ('stow', second.name),
-            ('stow', first.name)])
+        # In the order given
+        self.assertEqual(calls, [('stow', second.name),
+                                 ('stow', first.name)])
         self.assertEqual(out.splitlines(), [
             str(self.target / '2026' / 'amazon' / '20261003-receipt.pdf'),
             str(self.stowed)])
         self.assertTrue(other.is_file())
         self.assertNotIn('stow', self.results(other))
+
+    def test_named_document_not_ready_fails(self):
+        # #131 AC 3: stow ID never runs an earlier stage
+        reviewed = self.make_document(review=REVIEW)
+        for document, message in [
+                (self.make_document(f'{SECOND}.pdf', classify=None,
+                                    transcript=None),
+                 f'Not transcribed yet: run filez4eva transcribe {SECOND}'),
+                (self.make_document('20261025-140307-044.pdf'),
+                 'Not reviewed yet: run filez4eva review '
+                 '20261025-140307-044')]:
+            with self.subTest(document=document.name):
+                before = Path(f'{document}.yml').read_text()
+                with self.assertRaisesRegex(Filez4EvaError,
+                                            '1 of 1 file failed'):
+                    self.run_command(path=[document.name],
+                                     transcribe=AssertionError,
+                                     extract=AssertionError)
+                self.assertIn(f'Failed to stow {document}: {message}',
+                              self.err)
+                self.assertNotIn('(c)onfirm', self.err)
+                self.assertEqual(Path(f'{document}.yml').read_text(), before)
+        self.assertTrue(reviewed.is_file())
 
     def test_nothing_to_stow_from_app(self):
         out, err, code = self.run_app()
@@ -354,7 +391,7 @@ class TestStowing(StowTestCase):
 
     def test_confirmed_then_stowed_counts_once(self):
         self.make_document()
-        _, command, _, _, _ = self.run_command(keys='c')
+        _, command, _, _, _ = self.run_review(keys='c')
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
         self.assertEqual(load_store(self.target)['account']['amazon']['count'],
                          4)
@@ -375,7 +412,10 @@ class TestStowing(StowTestCase):
         self.stowed.write_text('already here')
         document = self.make_document()
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file'):
-            self.run_command(keys='c')
+            self.run_review(keys='c')
+        # #131 AC 4: the stage that failed
+        self.assertIn(f'Failed to stow {document}: File already exists',
+                      self.err)
         self.assertIn('review', self.results(document))
         self.assertEqual(load_store(self.target)['account']['amazon']['count'],
                          4)
@@ -399,7 +439,7 @@ class TestStowing(StowTestCase):
         # results.classify, and review doesn't ask for it
         self.make_document(classify=dict(CLASSIFY, cabinet='memories'),
                            given=None)
-        out, _, gt, e, _ = self.run_command(
+        out, _, gt, e, _ = self.run_review(
             config=self.memories_cabinets(), keys='u',
             answers=['20261002', 'grandma-bday', 'cake'])
         e.assert_not_called()
@@ -493,7 +533,7 @@ class TestStowErrors(StowTestCase):
         self.stowed.parent.mkdir(parents=True)
         self.stowed.write_text('already here')
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to stow'):
+                                    '1 of 2 files failed'):
             self.run_command()
         self.assertIn(f'Failed to stow {failing}', self.err)
         self.assertTrue(failing.is_file())
@@ -505,7 +545,13 @@ class TestStowErrors(StowTestCase):
         self.make_document(classify=None)
         self.make_document(f'{SECOND}.pdf', review=REVIEW)
         with self.assertRaises(Filez4EvaError):
-            self.run_command(extract=Filez4EvaError('bad'))
+            self.run_review(new=self.make('Scan 1.PDF'),
+                            extract=Filez4EvaError('bad'))
+        self.assertIn('Failed to classify', self.err)
+        # Stow then takes only the reviewed one
+        _, command, _, e, _ = self.run_command(extract=AssertionError)
+        e.assert_not_called()
+        self.assertEqual(command.status, 'Stowed 1 file')
         self.assertTrue(self.stowed.is_file())
 
 
@@ -514,19 +560,19 @@ class TestStowMenu(StowTestCase):
 
     def test_skip_leaves_document_and_second_run_offers_it(self):
         document = self.make_document()
-        _, command, _, _, _ = self.run_command(keys='x')
+        _, command, _, _, _ = self.run_review(keys='x')
         self.assertEqual(command.status, 'Skipped 1 file')
         self.assertTrue(document.is_file())
         self.assertEqual(self.results(document)['classify'], CLASSIFY)
         self.assertNotIn('review', self.results(document))
-        out, command, _, _, _ = self.run_command(keys='c', answers=ANSWERS)
+        out, command, _, _, _ = self.run_review(keys='c', answers=ANSWERS)
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
 
     def test_quit(self):
         first = self.make_document()
         second = self.make_document(f'{SECOND}.pdf')
-        out, command, _, _, _ = self.run_command(keys='q')
+        out, command, _, _, _ = self.run_review(keys='q')
         self.assertEqual(out, '')
         self.assertEqual(command.status, 'Quit')
         self.assertTrue(first.is_file())
@@ -534,20 +580,20 @@ class TestStowMenu(StowTestCase):
 
     def test_delete(self):
         self.make_document()
-        _, command, _, _, _ = self.run_command(keys='dY')
+        _, command, _, _, _ = self.run_review(keys='dY')
         self.assertEqual(command.status, 'Deleted 1 file')
         self.assertEqual(self.intake_names(), [])
 
     def test_preview(self):
         document = self.make_document()
         with patch('filez4eva.command.review_command.run') as run:
-            out, _, _, _, _ = self.run_command(keys='pc', answers=ANSWERS)
+            out, _, _, _, _ = self.run_review(keys='pc', answers=ANSWERS)
         run.assert_called_once_with(['preview', document])
         self.assertEqual(out, str(self.stowed))
 
     def test_confirm_stows_without_prompting(self):
         self.make_document()
-        out, command, gt, _, _ = self.run_command(keys='c')
+        out, command, gt, _, _ = self.run_review(keys='c')
         gt.assert_not_called()
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
@@ -557,7 +603,7 @@ class TestStowMenu(StowTestCase):
         memory = {'data': {'date': '20261002', 'event': 'grandma-bday',
                            'part': 'cake'},
                   'doctype': 'other', 'summary': 'Photo'}
-        out, command, gt, e, _ = self.run_command(
+        out, command, gt, e, _ = self.run_review(
             keys='rc', answers=['memories'],
             config=self.memories_cabinets(), result=memory)
         e.assert_called_once()
@@ -609,22 +655,19 @@ class TestStowOrder(StowTestCase):
                 recording(calls, ClassifyCommand), \
                 recording(calls, ReviewCommand), \
                 recording(calls, StowCommand):
-            _, command, _, _, _ = self.run_command(
-                keys='uuu',
-                answers=['20261003', 'amazon', 'receipt'] + ANSWERS
-                + ['20261006', 'amazon', 'receipt'])
+            _, command, _, _, _ = self.run_review(
+                keys='uu',
+                answers=['20261005', 'amazon', 'receipt']
+                + ['20261003', 'amazon', 'receipt'])
+        # #131: review re-opens the reviewed one first; nothing earlier
+        # than review runs
         self.assertEqual(calls, [
-            ('transcribe', ingested.name),
-            ('stow', reviewed.name),
-            ('review', classified.name), ('stow', classified.name),
-            # Both transcribed by now: name order
-            ('classify', transcribed.name), ('review', transcribed.name),
-            ('stow', transcribed.name),
-            ('classify', ingested.name), ('review', ingested.name),
-            ('stow', ingested.name)])
-        self.assertEqual(command.status,
-                         'Transcribed 1 file | Classified 2 files | '
-                         'Reviewed 3 files | Stowed 4 files')
+            ('review', reviewed.name), ('stow', reviewed.name),
+            ('review', classified.name), ('stow', classified.name)])
+        self.assertEqual(command.status, 'Reviewed 2 files | Stowed 2 files')
+        self.assertEqual(list(self.results(transcribed)),
+                         ['ingest', 'transcribe'])
+        self.assertEqual(list(self.results(ingested)), ['ingest'])
 
     def test_review_ingested_then_stow_it(self):
         first = self.make_document()
@@ -680,8 +723,12 @@ class TestMainUseCase(StowTestCase):
                          'Classified 3 files')
         self.assertEqual(list(self.source.iterdir()), [])
         third = f'{STAMP[:-3]}044.pdf'
+        # Stow takes none: none is reviewed yet (#131)
+        _, command, _, _, _ = self.run_command()
+        self.assertEqual(command.status,
+                         'Nothing to stow (3 files at an earlier stage)')
         # Confirm the first, skip the second, update the third
-        out, command, _, e, t = self.run_command(
+        out, command, _, e, t = self.run_review(
             keys='cxu', answers=['20261004', 'amazon', 'invoice'])
         e.assert_not_called()
         t.assert_not_called()
@@ -697,7 +744,7 @@ class TestMainUseCase(StowTestCase):
         self.assertEqual(sorted(p.name for p in self.archive.iterdir()),
                          [f'{STAMP}.pdf.yml', f'{third}.yml'])
         # The skipped one is offered again
-        out, command, _, _, _ = self.run_command(
+        out, command, _, _, _ = self.run_review(
             keys='u', answers=['20261003', 'amazon', 'receipt'])
         self.assertEqual(out, str(self.target / '2026' / 'amazon' /
                                   '20261003-receipt.pdf'))
@@ -826,10 +873,18 @@ class TestStowInput(StowInputTestCase):
         self.assert_stowed_with_input()
         self.assertEqual(command.status, 'Given 1 file | Stowed 1 file')
 
-    def test_untranscribed_document_is_transcribed(self):
+    def test_untranscribed_document_is_not_transcribed(self):
+        # #131: complete given data stands in for classify and review, but
+        # stow never transcribes; transcribe ID carries it on to stow
         document = self.make_document(classify=None, transcript=None)
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_command(path=[document.name], **FLAGS)
+        self.assertIn(f'Not transcribed yet: run filez4eva transcribe '
+                      f'{STAMP}', self.err)
+        self.assertEqual(list(self.results(document)), ['ingest'])
+        self.command_class = TranscribeCommand
         _, command, _, e, t = self.run_command(path=[document.name],
-                                               **FLAGS)
+                                               through=None, **FLAGS)
         t.assert_called_once()
         e.assert_not_called()
         self.assertEqual(command.status,
@@ -1049,12 +1104,13 @@ class TestStowInputErrors(StowInputTestCase):
 
     def test_saved_cabinet_no_longer_configured(self):
         document = self.make_document(classify=None)
+        self.command_class = ClassifyCommand
         results = self.results(document)
         results['given'] = {'at': AT, 'cabinet': 'gone'}
         Path(f'{document}.yml').write_text(yaml.safe_dump(
             {'results': results}))
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(**FLAGS)
+            self.run_command(through=None, **FLAGS)
         self.assertIn(f'Unknown cabinet gone for {document.name}', self.err)
         self.assertNotIn('review', self.results(document))
 
@@ -1072,7 +1128,7 @@ class TestStowInputErrors(StowInputTestCase):
             'data': dict(DATA, part='invoice')})
         other = self.make_document(f'{SECOND}.jpg', classify=None)
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to stow'):
+                                    '1 of 2 files failed'):
             self.run_command(**FLAGS)
         self.assertIn(f'Failed to stow {reviewed}: Part receipt given, but '
                       f'{reviewed.name} is already reviewed with part '
@@ -1100,7 +1156,7 @@ class TestStowWithoutInput(StowInputTestCase):
                       'cabinet: ~\ndata: ~\n', 'other: x\n']:
             with self.subTest(stdin=stdin):
                 self.make_document()
-                out, command, _, _, _ = self.run_command(
+                out, command, _, _, _ = self.run_review(
                     stdin=stdin, keys='c', answers=ANSWERS)
                 self.assertEqual(out, str(self.stowed))
                 self.assertEqual(command.status,
@@ -1113,7 +1169,9 @@ class TestStowWithoutInput(StowInputTestCase):
 
 class TestStowInputCommandLine(StowInputTestCase):
     """The scripted single-file stow, with flags and stdin, from the
-    command line: only the destination is printed"""
+    command line: only the destination is printed. #131: for a document
+    just ingested, that is a transcribe run, which carries it on to stow
+    (stow never transcribes)"""
 
     def start(self, source, stdin, *args):
         config = self.dir / 'config.yml'
@@ -1124,7 +1182,7 @@ class TestStowInputCommandLine(StowInputTestCase):
                 patch(EXTRACT) as e, \
                 self.patch_stream(stdin), \
                 self.patch_ttyin(''), self.patchout() as o, self.patcherr():
-            Filez4EvaApp.start('--config', str(config), 'stow',
+            Filez4EvaApp.start('--config', str(config), 'transcribe',
                                *args, str(source), debug=True)
         e.assert_not_called()
         o.seek(0)
@@ -1187,23 +1245,28 @@ class TestStowCabinet(StowTestCase):
         first = self.make_document(classify=None)
         self.run_classify(config=self.memories_cabinets(), cabinet='accounts')
         self.assertEqual(self.results(first)['given']['cabinet'], 'accounts')
-        second = self.make_document(f'{SECOND}.pdf', classify=None)
+        second = self.make_document(f'{SECOND}.pdf')
+        data = read_sidecar(second)
+        data['results']['given']['cabinet'] = 'memories'
+        data['results']['classify'] = dict(CLASSIFY, data=MEMORY)
+        write_sidecar(second, data)
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to stow'):
-            self.run_command(
+                                    '1 of 2 files failed'):
+            self.run_review(
                 config=self.memories_cabinets(), cabinet='memories',
                 keys='c', answers=['20261002', 'grandma-bday', 'cake'],
                 result={'data': MEMORY, 'doctype': 'other',
                         'summary': 'Cake'})
-        self.assertIn(f'Failed to stow {first}: Cabinet memories given, but '
-                      f'{first.name} already has cabinet accounts', self.err)
+        self.assertIn(f'Failed to review {first}: Cabinet memories given, '
+                      f'but {first.name} already has cabinet accounts',
+                      self.err)
         self.assertTrue(first.is_file())
         self.assertNotIn('review', self.results(first))
         self.assertEqual(self.archived(f'{SECOND}.pdf')['given']['cabinet'],
                          'memories')
         self.assertFalse(second.exists())
         # The same cabinet is fine
-        out, command, _, _, _ = self.run_command(
+        out, command, _, _, _ = self.run_review(
             config=self.memories_cabinets(), cabinet='accounts', keys='c',
             answers=ANSWERS)
         self.assertEqual(out, str(self.stowed))
@@ -1264,14 +1327,14 @@ class TestStowCabinet(StowTestCase):
         self.make('a.pdf')
         self.make('b.jpg')
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to stow'):
+                                    '1 of 2 files failed'):
             self.run_command(
                 new=self.source, config=self.memories_cabinets(),
                 answers=['memories', 'accounts'], date='20261002',
                 field=['account=amazon', 'part=receipt'])
         first = self.intake / f'{STAMP}.pdf'
-        self.assertIn(f'Failed to stow {first}: Unknown field account for '
-                      'cabinet memories', self.err)
+        self.assertIn(f'Failed to classify {first}: Unknown field account '
+                      'for cabinet memories', self.err)
         self.assertNotIn('given', self.results(first))
         self.assertTrue(self.stowed.with_suffix('.jpg').is_file())
 
@@ -1355,8 +1418,8 @@ class TestStowProgress(StowTestCase):
 
     def test_cabinet_prompt_comes_after_the_classify_line(self):
         self.make_document(classify=None)
-        self.run_command(config=self.memories_cabinets(), keys='c',
-                         answers=['accounts', *ANSWERS])
+        self.run_classify(config=self.memories_cabinets(), keys='c',
+                          answers=['accounts', *ANSWERS], through=None)
         err = plain(self.err)
         line = f'Classifying {STAMP}.pdf (Scan 1.PDF)\n'
         self.assertEqual(err.count(line), 1)
@@ -1372,12 +1435,34 @@ class TestStowProgress(StowTestCase):
             f'Reviewing {name}', f'Classifying {name}', f'Reviewing {name}'])
 
     def test_failed_document_is_named_before_the_error(self):
-        document = self.make_document(classify=None, transcript=None)
+        document = self.make_document(review=REVIEW)
+        self.stowed.parent.mkdir(parents=True)
+        self.stowed.write_text('already here')
         with self.assertRaises(Filez4EvaError):
-            self.run_command(transcribe=APIError('nope'))
+            self.run_command()
         lines = plain(self.err).splitlines()
-        self.assertEqual(lines[0], f'Transcribing {STAMP}.pdf (Scan 1.PDF)')
+        self.assertEqual(lines[0], f'Stowing {STAMP}.pdf (Scan 1.PDF)')
         self.assertTrue(lines[1].startswith(f'Failed to stow {document}'))
+
+    def test_failure_names_the_stage(self):
+        # #131 AC 4: each failure names the stage that failed, also in a
+        # run that started at an earlier stage
+        for stage, vals in [
+                ('transcribe', {'transcribe': APIError('nope')}),
+                ('classify', {'extract': Filez4EvaError('bad')})]:
+            with self.subTest(stage=stage):
+                with self.assertRaisesRegex(Filez4EvaError,
+                                            '1 of 1 file failed$'):
+                    self.run_command(new=self.make('Scan 1.PDF'), **vals)
+                document = self.intake / f'{STAMP}.pdf'
+                self.assertIn(f'Failed to {stage} {document}', self.err)
+                for path in list(self.intake.iterdir()):
+                    path.unlink()
+        document = self.make_document(classify=dict(CLASSIFY, data='bad'))
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed$'):
+            self.run_review()
+        self.assertIn(f'Failed to review {document}: results.classify data '
+                      'must be a mapping', self.err)
 
     def test_unreadable_sidecar_gives_just_the_name(self):
         document = self.make_document()
@@ -1489,7 +1574,7 @@ class TestStowYearOnlyPattern(StowTestCase):
 
     def test_update_prompts_for_the_date_and_checks_it(self):
         self.make_document(classify=dict(CLASSIFY, data=YEAR_DATA))
-        out, _, gt, _, _ = self.run_command(
+        out, _, gt, _, _ = self.run_review(
             config=self.year_config(), keys='u',
             answers=['2026-13-01', '20251231', 'garden', 'plan'])
         self.assertEqual([p[0] for p in self.prompts(gt)],
@@ -1567,7 +1652,7 @@ class TestStowYearOnlyPattern(StowTestCase):
         second = self.make_document(f'{SECOND}.pdf', review=dict(
             review, data=dict(YEAR_DATA, date='20260503')))
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to stow'):
+                                    '1 of 2 files failed'):
             self.run_command(config=self.year_config())
         self.assertIn('File already exists', self.err)
         self.assertEqual(self.stowed.read_text(), '%PDF fake')
@@ -1644,7 +1729,16 @@ class TestStowManual(StowTestCase):
 
     def test_quit_stows_nothing(self):
         document = self.make_document(classify=None, transcript=None)
-        _, command, _, _, _ = self.run_manual(keys='q', answers=ANSWERS)
+        # #131: stow takes only documents ready to stow
+        _, command, _, _, _ = self.run_manual()
+        self.assertEqual(command.status,
+                         'Nothing to stow (1 file at an earlier stage)')
+        self.command_class = ReviewCommand
+        try:
+            _, command, _, _, _ = self.run_manual(keys='q', answers=ANSWERS,
+                                                  through=None)
+        finally:
+            self.command_class = StowCommand
         self.assertTrue(document.is_file())
         self.assertNotIn('review', self.results(document))
         self.assertEqual(command.status, 'Quit')
@@ -1662,13 +1756,13 @@ class TestStowAfterReviewAgain(StowTestCase):
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
             self.run_command()
         self.assertIn('File already exists', self.err)
-        # Stowing again fails the same way; review says it's done
+        # Stowing again fails the same way; review re-opens it (#131), as
+        # review ID does
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
             self.run_command()
         self.command_class = ReviewCommand
-        _, command, _, _, _ = self.run_command()
-        self.assertEqual(command.status,
-                         'Nothing to review (1 file already reviewed)')
+        _, command, _, _, _ = self.run_command(keys='q')
+        self.assertEqual(command.status, 'Quit')
         _, command, _, e, _ = self.run_command(
             keys='u', answers=['20261002', 'amazon', 'receipt-2'],
             path=document.name)
@@ -1858,7 +1952,7 @@ class TestStowUnsupportedFileType(StowTestCase):
         # AC 7: an API error is not a reason to file by hand
         source = self.make('a.pdf')
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 1 file failed to stow'):
+                                    '1 of 1 file failed'):
             self.run_command(new=source, transcribe=APIError('nope'),
                              extract=AssertionError)
         self.assertIn('Transcription failed: nope', self.err)

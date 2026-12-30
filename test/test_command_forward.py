@@ -1,5 +1,6 @@
 """#117: every stage command runs forward through stow, --through STAGE
-stops a run early, and a run with no terminal stops before review"""
+stops a run early, and a run with no terminal stops before review. #131:
+forward only: a stage command never runs a stage before its own"""
 
 import hashlib
 import io
@@ -318,11 +319,12 @@ class TestIngestForward(ForwardTestCase):
             if isinstance(value, Exception):
                 raise value
             return value
-        with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to ingest'):
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
             self.run_ingest(self.source, keys='c', extract=extract)
-        self.assertIn(f'Failed to ingest {self.intake / STAMP}.pdf: boom',
+        # #131: the message names the stage that failed
+        self.assertIn(f'Failed to classify {self.intake / STAMP}.pdf: boom',
                       self.err)
+        self.assertNotIn('Failed to ingest', self.err)
         self.assertEqual(list(self.results(self.intake / f'{STAMP}.pdf')),
                          ['ingest', 'transcribe', 'given'])
         self.assertTrue(self.stowed.is_file())
@@ -338,9 +340,10 @@ class TestIngestForward(ForwardTestCase):
             return real(path, *args)
         with patch.object(ingest_command, 'ingest_file', ingest_file), \
                 self.assertRaisesRegex(Filez4EvaError,
-                                       '1 of 2 files failed to ingest'):
+                                       '1 of 2 files failed'):
             self.run_ingest(self.source, keys='c')
-        self.assertIn('Failed to ingest', self.err)
+        self.assertIn(f"Failed to ingest {self.source / 'a.pdf'}: locked",
+                      self.err)
         self.assertTrue((self.source / 'a.pdf').is_file())
         self.assertTrue(self.stowed.is_file())
 
@@ -387,9 +390,9 @@ class TestStageCommandsForward(ForwardTestCase):
         self.assertEqual(out, str(self.stowed))
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
 
-    def test_only_documents_without_the_stage(self):
-        # AC 3: documents already past the stage are left alone; stow
-        # takes every document in the intake
+    def test_only_documents_at_the_stage(self):
+        # #131 AC 1: only documents at the command's stage that haven't had
+        # it yet (review also re-opens a review still in the intake)
         ingested = self.make_document(f'{THIRD}.pdf', classify=None,
                                       transcript=None)
         transcribed = self.make_document(f'{SECOND}.pdf', classify=None)
@@ -400,24 +403,102 @@ class TestStageCommandsForward(ForwardTestCase):
         app.config = ConfigHandler.fake(**self.config())
         for command_class, chosen in [
                 (TranscribeCommand, [ingested]),
-                (ClassifyCommand, [transcribed, ingested]),
-                (ReviewCommand, [classified, transcribed, ingested]),
-                (StowCommand, [classified, transcribed, ingested,
-                               reviewed])]:
+                (ClassifyCommand, [transcribed]),
+                (ReviewCommand, [classified, reviewed]),
+                (StowCommand, [reviewed])]:
             with self.subTest(command=command_class.name):
-                todo, _ = command_class(app).select(self.intake)
+                command = command_class(app)
+                command.handle_vals()
+                command.prepare()
+                command.by_hand = set()
+                todo, _ = command.select(self.intake)
                 self.assertEqual(todo, chosen)
 
-    def test_review_leaves_reviewed_documents_alone(self):
+    def test_earlier_stages_never_run(self):
+        # #131 AC 1: classify, review and stow with no IDs leave documents
+        # that haven't reached their stage alone, one whose transcription
+        # failed included
+        failed = self.make_document(f'{THIRD}.pdf', classify=None,
+                                    transcript=None)
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_stage(TranscribeCommand, transcribe=Filez4EvaError(
+                'Transcription failed: nope'))
+        self.assertIn(f'Failed to transcribe {failed}: Transcription '
+                      'failed: nope', self.err)
+        transcribed = self.make_document(f'{SECOND}.pdf', classify=None)
+        befores = {document: Path(f'{document}.yml').read_text()
+                   for document in [failed, transcribed]}
+        for command_class in [ReviewCommand, StowCommand]:
+            with self.subTest(command=command_class.name):
+                out, command, gt, e, t = self.run_stage(
+                    command_class, transcribe=AssertionError,
+                    extract=AssertionError)
+                t.assert_not_called()
+                e.assert_not_called()
+                gt.assert_not_called()
+                self.assertEqual(out, '')
+                self.assertEqual(
+                    command.status, f'Nothing to {command_class.name} '
+                    '(2 files at an earlier stage)')
+                for document, before in befores.items():
+                    self.assertEqual(Path(f'{document}.yml').read_text(),
+                                     before)
+        # Classify takes just the transcribed one (stopped before review)
+        out, command, gt, e, t = self.run_stage(
+            ClassifyCommand, transcribe=AssertionError, tty=False)
+        t.assert_not_called()
+        e.assert_called_once()
+        self.assertNotIn('Transcribing', self.err)
+        self.assertIn(f'Classifying {transcribed.name}', self.err)
+        self.assertEqual(command.status, 'Classified 1 file')
+        self.assertEqual(Path(f'{failed}.yml').read_text(), befores[failed])
+
+    def test_review_reopens_a_document_that_failed_to_stow(self):
+        # #131 AC 2: a reviewed document still in the intake (its stow
+        # failed) is reviewed again, then stowed; the old review is kept
+        # until the new one is saved
         reviewed = self.make_document(review=REVIEW)
+        self.stowed.parent.mkdir(parents=True)
+        self.stowed.write_text('already here')
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_stage(StowCommand)
+        self.assertIn(f'Failed to stow {reviewed}: File already exists',
+                      self.err)
         before = Path(f'{reviewed}.yml').read_text()
-        other = self.make_document(f'{SECOND}.pdf')
-        out, command, _, _, _ = self.run_stage(ReviewCommand, keys='u',
-                                               answers=SECOND_ANSWERS)
-        self.assertEqual(out, str(self.destination('20261003')))
+        other = self.make_document(f'{SECOND}.pdf', classify=None)
+        # Quit: the old review stays
+        _, command, _, _, _ = self.run_stage(ReviewCommand, keys='q')
+        self.assertEqual(command.status, 'Quit')
         self.assertEqual(Path(f'{reviewed}.yml').read_text(), before)
-        self.assertFalse(other.exists())
+        out, command, _, e, t = self.run_stage(
+            ReviewCommand, keys='u', answers=SECOND_ANSWERS)
+        e.assert_not_called()
+        t.assert_not_called()
+        self.assertIn(f'Reviewing {reviewed.name}', self.err)
+        self.assertEqual(out, str(self.destination('20261003')))
+        self.assertFalse(reviewed.exists())
+        self.assertEqual(self.archived()['review']['data']['date'],
+                         '20261003')
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
+        # Left alone: not classified yet
+        self.assertEqual(list(self.results(other)),
+                         ['ingest', 'transcribe'])
+
+    def test_review_reopens_a_review_with_no_classify_by_hand(self):
+        # Reviewed by hand (or from given data): nothing classified to
+        # propose, so it is reviewed as under --manual (blank prompts, or
+        # the given values), and nothing is transcribed or classified
+        document = self.make_document(transcript=None, classify=None,
+                                      review=REVIEW)
+        out, command, gt, e, t = self.run_stage(
+            ReviewCommand, keys='c', answers=ANSWERS)
+        t.assert_not_called()
+        e.assert_not_called()
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
+        self.assertEqual(out, str(self.stowed))
+        self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
+        self.assertFalse(document.exists())
 
     def test_most_advanced_first(self):
         transcribed = self.make_document(classify=None)
@@ -439,9 +520,10 @@ class TestStageCommandsForward(ForwardTestCase):
         _, command, _, _, _ = self.run_stage(ClassifyCommand)
         self.assertEqual(command.status,
                          'Nothing to classify (1 file already classified)')
-        _, command, _, _, _ = self.run_stage(ReviewCommand)
-        self.assertEqual(command.status,
-                         'Nothing to review (1 file already reviewed)')
+        self.make_document(f'{SECOND}.pdf', classify=None, transcript=None)
+        _, command, _, _, _ = self.run_stage(ClassifyCommand)
+        self.assertEqual(command.status, 'Nothing to classify (1 file '
+                         'already classified, 1 file at an earlier stage)')
 
     def test_empty_intake(self):
         for command_class in EVERY_STAGE:
@@ -603,25 +685,83 @@ class TestNamedDocumentsAgain(ForwardTestCase):
         self.assertEqual(self.archived()['review']['data'], DATA)
         self.assertEqual(command.status, 'Reviewed 1 file | Stowed 1 file')
 
-    def test_review_id_never_classified_classifies_first(self):
-        document = self.make_document(classify=None)
-        _, command, _, e, _ = self.run_stage(ReviewCommand, document.name,
-                                             keys='c')
-        e.assert_called_once()
-        self.assertEqual(command.status,
-                         'Classified 1 file | Reviewed 1 file | '
-                         'Stowed 1 file')
+    def test_named_document_not_at_the_stage_fails(self):
+        # #131 AC 3: named, a document that hasn't reached the stage fails
+        # untouched, naming the stage it needs next and the command; the
+        # run carries on with the others
+        ingested = self.make_document(f'{THIRD}.pdf', classify=None,
+                                      transcript=None)
+        transcribed = self.make_document(f'{SECOND}.pdf', classify=None)
+        classified = self.make_document()
+        befores = {document: Path(f'{document}.yml').read_text()
+                   for document in [ingested, transcribed, classified]}
+        for command_class, document, message in [
+                (ClassifyCommand, ingested,
+                 f'Not transcribed yet: run filez4eva transcribe {THIRD}'),
+                (ReviewCommand, ingested,
+                 f'Not transcribed yet: run filez4eva transcribe {THIRD}'),
+                (ReviewCommand, transcribed,
+                 f'Not classified yet: run filez4eva classify {SECOND}'),
+                (StowCommand, transcribed,
+                 f'Not classified yet: run filez4eva classify {SECOND}'),
+                (StowCommand, classified,
+                 f'Not reviewed yet: run filez4eva review {STAMP}')]:
+            with self.subTest(command=command_class.name,
+                              document=document.name):
+                with self.assertRaisesRegex(Filez4EvaError,
+                                            '1 of 1 file failed'):
+                    self.run_stage(command_class, document.name,
+                                   transcribe=AssertionError,
+                                   extract=AssertionError)
+                self.assertIn(f'Failed to {command_class.name} {document}: '
+                              f'{message}', self.err)
+                self.assertEqual(Path(f'{document}.yml').read_text(),
+                                 befores[document])
 
-    def test_stow_id_reviews_first_if_needed(self):
+    def test_named_document_not_at_the_stage_the_run_carries_on(self):
         unreviewed = self.make_document()
         reviewed = self.make_document(
             f'{SECOND}.pdf',
             review=dict(REVIEW, data=dict(DATA, date='20261003')))
-        out, command, _, _, _ = self.run_stage(
-            StowCommand, [reviewed.name, unreviewed.name], keys='c')
-        self.assertEqual(out.splitlines(), [
-            str(self.destination('20261003')), str(self.stowed)])
-        self.assertEqual(command.status, 'Reviewed 1 file | Stowed 2 files')
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
+            self.run_stage(StowCommand, [unreviewed.name, reviewed.name])
+        self.assertIn(f'Failed to stow {unreviewed}: Not reviewed yet: run '
+                      f'filez4eva review {STAMP}', self.err)
+        self.assertNotIn('(c)onfirm', self.err)
+        self.assertTrue(self.destination('20261003').is_file())
+        self.assertNotIn('review', self.results(unreviewed))
+
+    def test_named_document_with_a_bad_sidecar_fails_in_its_turn(self):
+        document = self.make_document()
+        Path(f'{document}.yml').write_text('- a list')
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_stage(ReviewCommand, document.name)
+        self.assertIn(f'Failed to review {document}: Sidecar', self.err)
+
+    def test_given_data_conflict_named_over_the_stage(self):
+        # Complete given data stands in for review; when it conflicts
+        # with the document, that is the failure (at review, where the
+        # record would be made), not a missing stage
+        document = self.make_document()
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_stage(StowCommand, document.name, date='20261002',
+                           field=['account=other', 'part=receipt'])
+        self.assertIn(f'Failed to review {document}: Account other given, '
+                      f'but {document.name} is already classified with '
+                      'account amazon', self.err)
+        self.assertNotIn('review', self.results(document))
+
+    def test_an_earlier_stage_never_runs_in_the_cycle(self):
+        # Defensive: a document that isn't at the stage by the time the
+        # cycle gets to it fails, with nothing run on it
+        document = self.make_document(classify=None)
+        with patch.object(StowCommand, 'needs', return_value=None), \
+                self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
+            self.run_stage(StowCommand, extract=AssertionError)
+        self.assertIn(f'Failed to stow {document}: Not classified yet: '
+                      f'run filez4eva classify {STAMP}', self.err)
+        self.assertEqual(list(self.results(document)),
+                         ['ingest', 'transcribe'])
 
     def test_review_id_quit_keeps_the_old_review(self):
         document = self.reviewed()
@@ -772,7 +912,7 @@ class TestNoTerminal(ForwardTestCase):
 
     def test_given_data_on_stdin_with_a_terminal(self):
         # A record on stdin, and a terminal for the prompts: reviewed
-        document = self.make_document(classify=None)
+        document = self.make_document()
         out, command, _, _, _ = self.run_stage(
             ReviewCommand, document.name, keys='c', tty=True,
             stdin='data:\n  date: 20261002\n')

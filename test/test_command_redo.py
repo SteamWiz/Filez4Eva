@@ -373,7 +373,7 @@ class TestRedoLeftAsItWas(RedoTestCase):
         self.assertEqual(sorted(p.name for p in self.stowed.parent.iterdir()),
                          ['20261002-receipt.pdf'])
         before = self.snapshot()
-        self.assert_left_alone(before, ReviewCommand, STAMP, keys='q')
+        self.assert_left_alone(before, TranscribeCommand, STAMP, keys='q')
 
     def test_quit_ends_the_run_and_leaves_the_rest(self):
         self.stow_two()
@@ -450,9 +450,10 @@ class TestRedoLeftAsItWas(RedoTestCase):
         before = self.snapshot()
         self.assert_left_alone(before, ReviewCommand, STAMP, keys='u',
                                answers=FIXED,
-                               error='1 of 1 file failed to review')
+                               error='1 of 1 file failed')
         err = plain(self.err)
-        self.assertIn(f'Failed to review {STAMP} (stowed at {old}): ', err)
+        # #131: the stage that failed
+        self.assertIn(f'Failed to stow {STAMP} (stowed at {old}): ', err)
         self.assertIn('already exists', err)
         self.assertIn(f'Left {STAMP} stowed at {old}', err)
 
@@ -460,7 +461,7 @@ class TestRedoLeftAsItWas(RedoTestCase):
         first, second = self.stow_two()
         self.make(self.fixed.name, 'someone else', self.fixed.parent)
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to review'):
+                                    '1 of 2 files failed'):
             self.redo(ReviewCommand, [STAMP, SECOND], keys='uu',
                       answers=FIXED + ['20261004', 'amazon', 'invoice'])
         self.assertTrue(first.is_file())
@@ -480,7 +481,7 @@ class TestRedoLeftAsItWas(RedoTestCase):
             raise APIError('overloaded')
         self.assert_left_alone(before, TranscribeCommand, STAMP,
                                transcribe=transcribe,
-                               error='1 of 1 file failed to transcribe')
+                               error='1 of 1 file failed')
 
     def test_failure_at_classify(self):
         self.stow_new()
@@ -490,14 +491,14 @@ class TestRedoLeftAsItWas(RedoTestCase):
             raise APIError('overloaded')
         self.assert_left_alone(before, ClassifyCommand, STAMP,
                                extract=extract,
-                               error='1 of 1 file failed to classify')
+                               error='1 of 1 file failed')
 
     def test_document_in_the_way_in_the_intake(self):
         # It can't be taken out: it fails, and the rest carry on
         first, second = self.stow_two()
         self.make(NAME, where=self.intake)
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to stow'):
+                                    '1 of 2 files failed'):
             self.redo(StowCommand, [STAMP, SECOND])
         self.assertIn(f'{NAME} already exists in the intake',
                       plain(self.err))
@@ -516,7 +517,7 @@ class TestRedoLeftAsItWas(RedoTestCase):
         with patch('filez4eva.command.unstow_command.shutil.move',
                    side_effect=move), \
                 self.assertRaisesRegex(Filez4EvaError,
-                                       '1 of 1 file failed to review'):
+                                       '1 of 1 file failed'):
             self.redo(ReviewCommand, STAMP, keys='q')
         self.assertIn(f'Could not put {STAMP} back where it was stowed: '
                       f'could not move {self.intake / NAME} back to {old}',
@@ -539,7 +540,7 @@ class TestRedoRefused(RedoTestCase):
             with self.subTest(through=through):
                 self.assert_left_alone(
                     before, command_class, STAMP, through=through,
-                    error=f'1 of 1 file failed to {command_class.name}')
+                    error='1 of 1 file failed')
                 err = plain(self.err)
                 self.assertIn(
                     f'Failed to {command_class.name} {STAMP} (stowed at '
@@ -555,7 +556,7 @@ class TestRedoRefused(RedoTestCase):
             with self.subTest(command=command_class.name):
                 self.assert_left_alone(
                     before, command_class, STAMP, tty=False,
-                    error=f'1 of 1 file failed to {command_class.name}')
+                    error='1 of 1 file failed')
                 self.assertIn(
                     'it is stowed and needs a review to be stowed again, '
                     'but there is no terminal to review it at; `filez4eva '
@@ -573,7 +574,7 @@ class TestRedoRefused(RedoTestCase):
         self.make_document(f'{SECOND}.pdf', classify=dict(
             CLASSIFY, data=dict(zip(['date', 'account', 'part'], OTHER))))
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to review'):
+                                    '1 of 2 files failed'):
             self.redo(ReviewCommand, [STAMP, SECOND], keys='c',
                       through='review')
         self.assertTrue(old.is_file())
@@ -608,7 +609,7 @@ class TestRedoProblems(RedoTestCase):
         with patch('filez4eva.command.unstow_command.shutil.move',
                    side_effect=move):
             self.assert_left_alone(before, ReviewCommand, STAMP,
-                                   error='1 of 1 file failed to review')
+                                   error='1 of 1 file failed')
         self.assertIn('Could not take it out of storage: disk full',
                       plain(self.err))
 
@@ -625,7 +626,7 @@ class TestRedoProblems(RedoTestCase):
         with patch('filez4eva.command.unstow_command.shutil.move',
                    side_effect=move), \
                 self.assertRaisesRegex(Filez4EvaError,
-                                       '1 of 1 file failed to review'):
+                                       '1 of 1 file failed'):
             self.redo(ReviewCommand, STAMP)
         self.assertIn('and could not undo every step: disk full',
                       plain(self.err))
@@ -635,7 +636,7 @@ class TestRedoProblems(RedoTestCase):
         with patch.object(Path, 'write_bytes',
                           side_effect=OSError('denied')), \
                 self.assertRaisesRegex(Filez4EvaError,
-                                       '1 of 1 file failed to transcribe'):
+                                       '1 of 1 file failed'):
             self.redo(TranscribeCommand, STAMP, keys='q',
                       transcribe=lambda *a, **k: '# Other')
         self.assertIn(f'moved back to {old}, but could not put back its '
@@ -647,7 +648,7 @@ class TestRedoProblems(RedoTestCase):
         with patch('filez4eva.restow.write_atomically',
                    side_effect=OSError('denied')), \
                 self.assertRaisesRegex(Filez4EvaError,
-                                       '1 of 1 file failed to review'):
+                                       '1 of 1 file failed'):
             self.redo(ReviewCommand, STAMP, keys='q')
         self.assertIn(f'moved back to {old}, but could not put back its '
                       'sidecar: denied', plain(self.err))
@@ -696,7 +697,7 @@ class TestRedoProblems(RedoTestCase):
             raise Filez4EvaError('could not archive')
         with patch.object(ReviewCommand, 'act', act), \
                 self.assertRaisesRegex(Filez4EvaError,
-                                       '1 of 1 file failed to review'):
+                                       '1 of 1 file failed'):
             self.redo(ReviewCommand, STAMP)
         err = plain(self.err)
         self.assertIn(f'Failed to review {STAMP}', err)

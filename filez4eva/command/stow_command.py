@@ -40,11 +40,12 @@ def text(value):
 
 
 class StowCommand(StageCommand):
-    """Stow the documents in the intake, or the ones named by ID, into
-    their cabinets, transcribing, classifying and reviewing them first if
-    needed. Each document is stowed as soon as it is confirmed: the file
-    and its transcript move to the cabinet chosen at review, results.stow
-    is recorded, and X.yml moves to <intake>/archive/.
+    """Stow the documents in the intake that are ready to stow (reviewed,
+    or with complete given data), or the ones named by ID, into their
+    cabinets, never running an earlier stage. The file and its transcript
+    move to the cabinet chosen at review, results.stow is recorded, and
+    X.yml moves to <intake>/archive/. In other commands' runs, each
+    document is stowed as soon as it is confirmed.
 
     Given data (--cabinet, --date, --field NAME=VALUE, or a record on
     stdin) applies to every document in the run, as for classify and
@@ -58,30 +59,33 @@ class StowCommand(StageCommand):
         Move each reviewed document, with its transcript (a text document
         has none: it is its own transcript), into its cabinet, named by the
         cabinet's pattern, then record results.stow and move its X.yml
-        sidecar to <intake>/archive/. A document not reviewed yet is
-        transcribed, classified and reviewed first where needed, and
-        stowed as soon as it's confirmed. Learned values are recorded when
-        a record is reviewed, not when it is stowed. Prints each
-        destination. With no IDs, every document in the intake.
+        sidecar to <intake>/archive/. Stow never transcribes, classifies
+        or reviews: with no IDs, it takes every document in the intake
+        that is ready to stow (reviewed, or with complete given data) and
+        leaves the rest alone; a document named by ID that isn't ready
+        fails with the command to run (e.g. filez4eva review ID). Review
+        stows each document as soon as it's confirmed. Learned values are
+        recorded when a record is reviewed, not when it is stowed. Prints
+        each destination.
 
         Given data (--cabinet, --date, --field, or a YAML record on stdin
         with `cabinet` and the fields under `data`) applies to every
         document in the run. With the cabinet and every field given, each
         document is stowed with that record, with no model call and no
         prompt, e.g. `dest=$(filez4eva stow -d 20240213 -f title=receipt
-        ID)`, or for a new file `filez4eva ingest -d 20240213 -f
-        title=receipt file.pdf`. Otherwise the model fills in the other
-        fields and the record is reviewed as usual (see Given data
-        below).
+        ID)` for a transcribed document, `filez4eva transcribe -d 20240213
+        -f title=receipt ID` for one just ingested, or for a new file
+        `filez4eva ingest -d 20240213 -f title=receipt file.pdf`. Without
+        every field, a document that isn't reviewed yet isn't ready to
+        stow: review it (see Given data below).
 
-        With --manual, nothing is transcribed or classified: the fields
-        are typed in at prompts and confirmed at the review menu, then the
-        document is stowed, e.g. `filez4eva stow --manual -c accounts ID`
-        (see Manual below). A reviewed document needs
-        no transcript to be stowed. A document of a type transcribe can't
-        handle (e.g. .docx) is filed the same way without --manual: it is
-        neither transcribed nor classified, its fields are typed in at
-        review, and it is stowed without a transcript."""
+        With --manual, a document needs no transcript or classify result
+        to be ready to stow with complete given data, e.g. `filez4eva stow
+        --manual -c accounts -d 20240213 -f title=receipt ID`; to type the
+        fields in at prompts, use `filez4eva review --manual ID` (see
+        Manual below). A reviewed document needs no transcript to be
+        stowed. A document of a type transcribe can't handle (e.g. .docx)
+        is treated the same way without --manual."""
     stage = 'stow'
     done = 'Stowed'
     doing = 'Stowing'

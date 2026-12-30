@@ -1,5 +1,39 @@
 # Upgrading
 
+## Upgrading from version 7
+
+**Stage commands never run an earlier stage.** Each stage command still
+runs its own stage and every later one, through stow, but it only takes
+documents that have reached its stage: `review` never transcribes or
+classifies, and `stow` never transcribes, classifies or reviews. See
+[Everything forward](pipeline.md#everything-forward).
+
+| Instead of | Use |
+|------------|-----|
+| `filez4eva stow` (review what needs it, then stow everything) | `filez4eva review`, which reviews and stows; `filez4eva stow` stows just the documents already reviewed |
+| `filez4eva review` on documents not classified yet | `filez4eva classify` (or `transcribe`, for documents not transcribed yet), which goes on to review and stow |
+| `dest=$(filez4eva stow -d DATE -f NAME=VALUE ID)` for a document just ingested | `dest=$(filez4eva transcribe -d DATE -f NAME=VALUE ID)` (`stow` still works for a transcribed document) |
+| `filez4eva stow --manual -c NAME ID` | `filez4eva review --manual -c NAME ID` |
+
+- **With no IDs**, a stage command takes only the documents at its stage
+  and leaves the others alone, e.g.
+  `Nothing to stow (2 files at an earlier stage)`. `filez4eva list` shows
+  where each document is.
+- **Named documents** that haven't reached the command's stage fail,
+  untouched, with the command to run, e.g.
+  `Not classified yet: run filez4eva classify 20261025-140307-042`; the
+  run carries on with the others.
+- **`review` with no IDs re-opens reviews still in the intake**, e.g. a
+  document that failed to stow, as `review ID` does, then stows it. A
+  document reviewed without a classification (with `--manual`, or from
+  complete given data) is re-opened as with `--manual` rather than being
+  classified first.
+- **Failure messages name the stage that failed**, e.g.
+  `Failed to stow ...` for a stow failure in a `review` or `ingest` run
+  (it used to name the command, e.g. `Failed to ingest ...`), and the
+  count at the end says `1 of 3 files failed`.
+- `ingest` is unchanged: it takes a new file through every stage.
+
 ## Upgrading from version 6
 
 **Every stage command now runs forward, through stow.** `ingest`,

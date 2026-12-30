@@ -20,10 +20,12 @@ with no terminal stops before review on its own.
 
 `classify` works on documents in the [intake](configuration.md#intake), selected as in
 [Which documents, in what order](pipeline.md#which-documents-in-what-order): the
-documents in the intake not classified yet (no IDs), or the ones named by
-ID. New files go through [`ingest`](ingest.md) first. Every document that
-needs it is [transcribed](transcribe.md) before the first one is
-classified. So after `filez4eva ingest --through classify -c NAME ~/Scans`,
+documents in the intake that are [transcribed](transcribe.md) and not
+classified yet (no IDs), or the ones named by ID. New files go through
+[`ingest`](ingest.md) first. `classify` never transcribes: with no IDs, a
+document not transcribed yet (e.g. its transcription failed) is left
+alone, and one named by ID fails, unchanged, with
+`Not transcribed yet: run filez4eva transcribe ID`. So after `filez4eva ingest --through classify -c NAME ~/Scans`,
 every file that was in `~/Scans` is in the intake with its transcript
 `X.md` and its sidecar `X.yml`, classified and ready for
 `filez4eva review`.

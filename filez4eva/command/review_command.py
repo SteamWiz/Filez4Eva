@@ -42,13 +42,14 @@ def proposal(results: dict) -> dict:
 
 
 class ReviewCommand(StageCommand):
-    """Show the proposed record of the documents in the intake, or the
-    ones named by ID, to confirm as it is, update, or redo with another
-    cabinet, transcribing and classifying them first if needed (choosing
-    each one's cabinet before it is classified), then stow them (see
-    StageCommand.run). Records results.review (the saved cabinet and data)
-    in each document's X.yml. A document named by ID that already has a
-    review has it re-opened."""
+    """Show the proposed record of the documents in the intake that are
+    classified, or the ones named by ID, to confirm as it is, update, or
+    redo with another cabinet, then stow them (see StageCommand.run).
+    Never transcribes or classifies a document first. Records
+    results.review (the saved cabinet and data) in each document's X.yml.
+    A document that already has a review (named by ID, or still in the
+    intake, e.g. after a failed stow) has it re-opened; with no classify
+    result to propose from, as under --manual."""
 
     name = 'review'
     summary = 'confirm, update or redo the proposed records'
@@ -63,21 +64,24 @@ class ReviewCommand(StageCommand):
         recorded right away, so the next documents in the run can use
         them; then the document is stowed (see Everything forward below).
         Confirm refuses a record with a missing field value
-        (e.g. no date found); use update. A document not classified yet
-        is classified first, after its cabinet is chosen (see Cabinet
-        below). Values given for a document (see Given data below) are
-        shown marked (given): confirm accepts them, update can change them,
-        and redo keeps those the new cabinet has. With --through review,
-        nothing is stowed and each reviewed document's path is printed.
+        (e.g. no date found); use update. Review never transcribes or
+        classifies: with no IDs, a document not classified yet is left
+        alone, and one named by ID fails with the command to run (e.g.
+        filez4eva classify ID). Values given for a document (see Given
+        data below) are shown marked (given): confirm accepts them, update
+        can change them, and redo keeps those the new cabinet has. With
+        --through review, nothing is stowed and each reviewed document's
+        path is printed.
 
-        With no IDs, every document in the intake not reviewed yet.
-        `filez4eva review ID` re-opens the review a document already has
-        (e.g. one that failed to stow because its destination exists): it
-        is shown as for a document not reviewed yet (transcribed and
-        classified first if it never was, unless --manual), with the same
-        menu, then stowed. The confirmed or updated record replaces the
-        saved review; until then (quit, skip, or Ctrl-C) the old one
-        stays.
+        With no IDs, every classified document in the intake not reviewed
+        yet, and every reviewed one still in the intake (e.g. one that
+        failed to stow because its destination exists), whose review is
+        re-opened. `filez4eva review ID` re-opens the review a document
+        already has the same way: it is shown as for a document not
+        reviewed yet, with the same menu, then stowed (one with nothing
+        classified, e.g. reviewed with --manual, is reviewed as under
+        --manual). The confirmed or updated record replaces the saved
+        review; until then (quit, skip, or Ctrl-C) the old one stays.
 
         With --manual, nothing is transcribed or classified: each field
         of the cabinet is prompted for straight away, blank or with its

@@ -16,7 +16,7 @@ from filez4eva.command.review_command import ReviewCommand
 from filez4eva.command.transcribe_command import format_transcript
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import values_path
-from test import documents, ingest, new_documents
+from test import documents, ingest, new_documents, stage_command
 
 
 EXTRACT = 'filez4eva.command.classify_command.extract'
@@ -145,13 +145,10 @@ class ReviewTestCase(WizLibTestCase):
         raises."""
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(**(config or self.config()))
-        if new is not None:
-            # New files go through ingest first, then the stage command
-            # names them
-            path = new_documents(new, self.intake)
         # Just the command's own stage, unless a test says otherwise
         vals.setdefault('through', self.command_class.stage)
-        command = self.command_class(app, documents=documents(path), **vals)
+        command = stage_command(self.command_class, app, self.intake, path,
+                                new, **vals)
         effect = {'side_effect': extract} if extract \
             else {'return_value': result}
         teffect = {'side_effect': transcribe} if transcribe \
@@ -185,8 +182,8 @@ class ReviewTestCase(WizLibTestCase):
 
 
 class TestReviewSelection(ReviewTestCase):
-    """Documents named by ID (#116) or the intake, running
-    the earlier stages first"""
+    """Documents named by ID (#116) or the intake; #131: only the ones at
+    review, never running an earlier stage"""
 
     def test_no_path_is_the_intake(self):
         document = self.make_document()
@@ -228,13 +225,31 @@ class TestReviewSelection(ReviewTestCase):
                          ['.hidden', 'sub'])
 
     def test_ingested_but_not_classified(self):
+        # #131 AC 1: review never transcribes or classifies
         document = self.make_document(classify=None)
-        _, command, _, e, t = self.run_command(keys='c', answers=ANSWERS)
+        failed = self.make_document(f'{SECOND}.pdf', classify=None,
+                                    transcript=None)
+        _, command, gt, e, t = self.run_command(keys='c', answers=ANSWERS)
         t.assert_not_called()
-        e.assert_called_once()
-        self.assertIn('classify', self.results(document))
+        e.assert_not_called()
+        gt.assert_not_called()
+        self.assertEqual(list(self.results(document)),
+                         ['ingest', 'transcribe'])
+        self.assertEqual(list(self.results(failed)), ['ingest'])
         self.assertEqual(command.status,
-                         'Classified 1 file | Reviewed 1 file')
+                         'Nothing to review (2 files at an earlier stage)')
+
+    def test_named_document_not_classified_fails(self):
+        # #131 AC 3
+        document = self.make_document(classify=None)
+        other = self.make_document(f'{SECOND}.pdf')
+        with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
+            self.run_command([STAMP, SECOND], keys='c')
+        self.assertIn(f'Failed to review {document}: Not classified yet: '
+                      f'run filez4eva classify {STAMP}', self.err)
+        self.assertEqual(list(self.results(document)),
+                         ['ingest', 'transcribe'])
+        self.assertIn('review', self.results(other))
 
     def test_document_given_by_id(self):
         document = self.make_document()
@@ -253,16 +268,17 @@ class TestReviewSelection(ReviewTestCase):
                 'filez4eva_intake': str(self.intake)})
         self.assertEqual(Path(f'{document}.yml').read_text(), before)
 
-    def test_everything_already_reviewed(self):
+    def test_reviewed_documents_are_reopened(self):
+        # #131 AC 2: reviewed documents still in the intake (e.g. after a
+        # failed stow) are reviewed again
         review = {'at': AT, 'cabinet': 'default', 'data': DATA}
-        self.make_document(review=review)
-        self.make_document(f'{SECOND}.pdf', review=review)
-        out, command, _, e, t = self.run_command()
+        first = self.make_document(review=review)
+        second = self.make_document(f'{SECOND}.pdf', review=review)
+        out, command, _, e, t = self.run_command(keys='cc')
         e.assert_not_called()
         t.assert_not_called()
-        self.assertEqual(out, '')
-        self.assertEqual(command.status,
-                         'Nothing to review (2 files already reviewed)')
+        self.assertEqual(out.splitlines(), [str(first), str(second)])
+        self.assertEqual(command.status, 'Reviewed 2 files')
 
 
 class TestReviewConfirm(ReviewTestCase):
@@ -455,15 +471,20 @@ class TestReviewMenu(ReviewTestCase):
         self.assertIn('Could not preview', self.err)
         self.assertEqual(command.status, 'Skipped 1 file')
 
-    def test_already_reviewed_not_offered(self):
+    NEW = ['20261002', 'amazon', 'receipt-2']
+
+    def test_already_reviewed_is_reopened(self):
         review = {'at': AT, 'cabinet': 'default', 'data': DATA}
         reviewed = self.make_document(review=review)
         self.make_document(f'{SECOND}.pdf')
-        out, command, _, _, _ = self.run_command(keys='c', answers=ANSWERS)
-        self.assertEqual(out, str(self.intake / f'{SECOND}.pdf'))
-        self.assertEqual(self.results(reviewed)['review'], review)
-        # #117: a reviewed document is left alone, not counted
-        self.assertEqual(command.status, 'Reviewed 1 file')
+        out, command, _, _, _ = self.run_command(keys='uc',
+                                                 answers=self.NEW)
+        # #131 AC 2: a reviewed document is re-opened, most advanced first
+        self.assertEqual(out.splitlines(), [
+            str(reviewed), str(self.intake / f'{SECOND}.pdf')])
+        self.assertEqual(self.results(reviewed)['review']['data']['part'],
+                         'receipt-2')
+        self.assertEqual(command.status, 'Reviewed 2 files')
 
 
 class TestReviewOnlyIsGone(ReviewTestCase):
@@ -499,7 +520,7 @@ class TestReviewFailures(ReviewTestCase):
         with self.assertRaisesRegex(Filez4EvaError, '1 of 2 files failed'):
             self.run_command(new=self.source, keys='c', answers=ANSWERS,
                              transcribe=transcribe)
-        self.assertIn('Failed to review', self.err)
+        self.assertIn('Failed to transcribe', self.err)
         self.assertIn('Transcription failed: nope', self.err)
         self.assertIn('review', self.results(self.intake / f'{SECOND}.pdf'))
         self.assertNotIn('classify',
@@ -546,7 +567,7 @@ class TestReviewFailures(ReviewTestCase):
             e.seek(0)
             err = e.read()
         self.assertEqual(code, 1)
-        self.assertIn('1 of 1 file failed to review', err)
+        self.assertIn('1 of 1 file failed', err)
 
 
 class TestReviewCabinet(ReviewTestCase):
@@ -627,19 +648,20 @@ class TestReviewCabinet(ReviewTestCase):
                          'memories')
 
     def test_empty_cabinet_skips_unclassified(self):
-        document = self.make_document(classify=None)
         _, command, _, e, _ = self.run_command(
-            answers=[''], config=self.two_cabinets())
+            new=self.make('Scan 1.PDF'), answers=[''],
+            config=self.two_cabinets())
         e.assert_not_called()
-        self.assertEqual(command.status, 'Skipped 1 file')
-        self.assertEqual(list(self.results(document)),
+        self.assertEqual(command.status,
+                         'Transcribed 1 file | Skipped 1 file')
+        self.assertEqual(list(self.results(self.intake / f'{STAMP}.pdf')),
                          ['ingest', 'transcribe'])
 
     def test_conflicting_cabinet_fails_that_document_only(self):
         first = self.make_document(given='accounts')
         second = self.make_document(f'{SECOND}.pdf', given='memories')
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to review'):
+                                    '1 of 2 files failed'):
             self.run_command(keys='u', config=self.two_cabinets(),
                              answers=['20261002', 'grandma-bday', 'x'],
                              cabinet='memories')
@@ -961,9 +983,9 @@ class TestReviewGivenData(ReviewTestCase):
 
     def test_conflict_fails_only_that_document(self):
         first = self.given_document({'part': 'visa'})
-        second = self.make_document(f'{SECOND}.pdf', classify=None)
+        second = self.make_document(f'{SECOND}.pdf')
         with self.assertRaisesRegex(Filez4EvaError,
-                                    '1 of 2 files failed to review'):
+                                    '1 of 2 files failed'):
             self.run_command(keys='c', field=['part=receipt'])
         self.assertIn(f'Failed to review {first}: Part receipt given, but '
                       f'{first.name} already has part visa', self.err)
@@ -1077,10 +1099,12 @@ class TestReviewLearnedValues(ReviewTestCase):
         self.assertIn('input', self.results(document)['review'])
         store = self.store()
         self.assertEqual(store['account']['amazon']['count'], 4)
-        # A second run with the same data finds it already reviewed
-        _, command, _, _, _ = self.run_command(stdin=stdin)
-        self.assertEqual(command.status,
-                         'Nothing to review (1 file already reviewed)')
+        # A second run re-opens it (#131), with the menu: quit leaves the
+        # review, and the store, as they were
+        _, command, _, _, _ = self.run_command(stdin=stdin, keys='q',
+                                               answers=[''])
+        self.assertEqual(command.status, 'Quit')
+        self.assertIn('input', self.results(document)['review'])
         self.assertEqual(self.store(), store)
 
 
@@ -1393,9 +1417,10 @@ class TestReviewAgain(ReviewTestCase):
                 f"{sidecar} can't be read or records no stow location"):
             self.run_command(path=SECOND)
 
-    def test_recorded_from_given_data_is_classified_first(self):
+    def test_recorded_from_given_data_is_reviewed_by_hand(self):
         # A review recorded straight from complete given data has no
-        # classify: the document is classified for the menu, with no give
+        # classify: #131: nothing is classified, the review is re-opened as
+        # under --manual, with the given values, and no give
         document = self.make_document(classify=None)
         data = read_sidecar(document)
         data['results']['given'] = {'at': AT, 'cabinet': 'default',
@@ -1403,33 +1428,33 @@ class TestReviewAgain(ReviewTestCase):
         data['results']['review'] = {'at': AT, 'input': True,
                                      'cabinet': 'default', 'data': DATA}
         write_sidecar(document, data)
-        _, command, _, e, t = self.run_command(
-            keys='u', answers=self.NEW, path=document.name)
+        _, command, gt, e, t = self.run_command(
+            keys='c', answers=self.NEW, path=document.name)
         t.assert_not_called()
-        e.assert_called_once()
+        e.assert_not_called()
+        self.assertEqual(self.prompts(gt)[0], ('Date: ', [], '20261002'))
         self.assertIn('Part: receipt (given)', self.err)
         results = self.results(document)
         self.assertEqual(results['review']['data']['part'], 'receipt-2')
         self.assertNotIn('input', results['review'])
-        self.assertIn('classify', results)
-        self.assertEqual(command.status,
-                         'Classified 1 file | Reviewed 1 file')
+        self.assertNotIn('classify', results)
+        self.assertEqual(command.status, 'Reviewed 1 file')
 
-    def test_reviewed_without_transcript_is_transcribed_first(self):
-        # Reviewed with --manual: the AI re-review transcribes and
-        # classifies it, as for a document with no review
+    def test_reviewed_without_transcript_is_reviewed_by_hand(self):
+        # Reviewed with --manual: #131: re-opened as under --manual, with
+        # nothing transcribed or classified
         document = self.make_document(classify=None, transcript=None,
                                       review=self.REVIEW)
-        _, command, _, e, t = self.run_command(keys='c',
-                                               path=document.name)
-        t.assert_called_once()
-        e.assert_called_once()
+        _, command, gt, e, t = self.run_command(keys='c', answers=self.NEW,
+                                                path=document.name)
+        t.assert_not_called()
+        e.assert_not_called()
+        self.assertEqual(self.prompts(gt), [
+            ('Date: ', []), ('Account: ', ['amazon']), ('Part: ', [])])
         results = self.results(document)
-        self.assertIn('transcribe', results)
-        self.assertEqual(results['review']['data'], DATA)
-        self.assertEqual(
-            command.status,
-            'Transcribed 1 file | Classified 1 file | Reviewed 1 file')
+        self.assertNotIn('transcribe', results)
+        self.assertEqual(results['review']['data']['part'], 'receipt-2')
+        self.assertEqual(command.status, 'Reviewed 1 file')
 
     def test_manual(self):
         # AC 4: no AI; blank prompts; classify ignored and kept
@@ -1567,12 +1592,15 @@ class TestReviewAgain(ReviewTestCase):
         self.assertEqual(err, expected.replace('--no-such-option',
                                                '--again'))
 
-    def test_without_again_still_already_reviewed(self):
-        # AC 7
-        self.reviewed()
-        _, command, _, _, _ = self.run_command()
-        self.assertEqual(command.status,
-                         'Nothing to review (1 file already reviewed)')
+    def test_without_an_id_reopened_too(self):
+        # #131 AC 2: with no IDs, a review still in the intake is
+        # re-opened as with its ID
+        document = self.reviewed()
+        before = self.sidecar(document)
+        _, command, _, _, _ = self.run_command(keys='q')
+        self.assertIn('Part: receipt', self.err)
+        self.assertEqual(command.status, 'Quit')
+        self.assertEqual(self.sidecar(document), before)
 
     def test_help(self):
         from test.test_app import start
@@ -1664,20 +1692,26 @@ class TestReviewUnsupportedFileType(ReviewTestCase):
         self.assertEqual(command.status, 'Reviewed 1 file')
 
     def test_classify_still_fails(self):
-        # Out of scope: standalone classify reports it as before
+        # Out of scope: classify through classify never files it by hand;
+        # #131: it isn't at classify, so it is left alone, and fails named
         from filez4eva.command.classify_command import ClassifyCommand
         self.docx_document()
         self.command_class = ClassifyCommand
+        _, command, _, _, _ = self.run_command(extract=AssertionError)
+        self.assertEqual(command.status,
+                         'Nothing to classify (1 file at an earlier stage)')
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(extract=AssertionError)
-        self.assertIn('Unsupported file type .docx', self.err)
+            self.run_command(STAMP, extract=AssertionError)
+        self.assertIn(f'Not transcribed yet: run filez4eva transcribe '
+                      f'{STAMP}', self.err)
         self.assertNotIn("Can't transcribe", self.err)
 
     def test_other_transcription_errors_fail_as_before(self):
-        # AC 7
-        self.make_document(classify=None, transcript=None)
+        # AC 7, in a run that starts at transcribe and goes on to review
         with self.assertRaisesRegex(Filez4EvaError, '1 of 1 file failed'):
-            self.run_command(transcribe=APIError('nope'),
+            self.run_command(new=self.make('Scan 1.PDF'),
+                             transcribe=APIError('nope'),
                              extract=AssertionError)
+        self.assertIn('Failed to transcribe', self.err)
         self.assertIn('Transcription failed: nope', self.err)
         self.assertNotIn("Can't transcribe", self.err)
