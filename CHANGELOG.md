@@ -2,6 +2,53 @@
 
 <!-- version list -->
 
+## v7.0.0 (2026-12-30)
+
+### Bug Fixes
+
+- **stage**: Choose a cabinet for a named document that has none saved yet
+  ([#121](https://github.com/SteamWiz/Filez4Eva/pull/121),
+  [`94b5b15`](https://github.com/SteamWiz/Filez4Eva/commit/94b5b155c5711800866c29b262ffd0e1fc1a2f3c))
+
+- **unstow**: Point a stowed path given as an argument to --stowed, not ingest
+  ([#119](https://github.com/SteamWiz/Filez4Eva/pull/119),
+  [`6898ede`](https://github.com/SteamWiz/Filez4Eva/commit/6898edeabbb2026bd396db71e0c15d01700c8eda))
+
+### Continuous Integration
+
+- Pin steamwiz/actions shared workflows to v1.1.0 (#120)
+  ([#123](https://github.com/SteamWiz/Filez4Eva/pull/123),
+  [`58be623`](https://github.com/SteamWiz/Filez4Eva/commit/58be623fed5b61b3c459de4a010b5dbe1b1d2b57))
+
+### Documentation
+
+- Move user documentation to an mdBook site (#114)
+  ([#115](https://github.com/SteamWiz/Filez4Eva/pull/115),
+  [`1952efa`](https://github.com/SteamWiz/Filez4Eva/commit/1952efa8ce2ce5733137698b45b4e22ec508f786))
+
+- Update five pages for 7.0.0's forward-running stage commands (#125)
+  ([#126](https://github.com/SteamWiz/Filez4Eva/pull/126),
+  [`30b2174`](https://github.com/SteamWiz/Filez4Eva/commit/30b21746af1624e41ef0ec369a4fde14bd1eaad9))
+
+### Features
+
+- Address documents by ID after ingest, and unstow several by ID or --stowed
+  ([#119](https://github.com/SteamWiz/Filez4Eva/pull/119),
+  [`6898ede`](https://github.com/SteamWiz/Filez4Eva/commit/6898edeabbb2026bd396db71e0c15d01700c8eda))
+
+- Every stage command runs forward through stow, with --through STAGE and a stop before review
+  without a terminal ([#121](https://github.com/SteamWiz/Filez4Eva/pull/121),
+  [`94b5b15`](https://github.com/SteamWiz/Filez4Eva/commit/94b5b155c5711800866c29b262ffd0e1fc1a2f3c))
+
+- Redo a stowed document from any stage and stow it again in one run (#118)
+  ([#122](https://github.com/SteamWiz/Filez4Eva/pull/122),
+  [`8955e6a`](https://github.com/SteamWiz/Filez4Eva/commit/8955e6a59f76922963151de3221c34c230fcef15))
+
+- Run every stage command forward through stow, with --through STAGE and a stop before review
+  without a terminal ([#121](https://github.com/SteamWiz/Filez4Eva/pull/121),
+  [`94b5b15`](https://github.com/SteamWiz/Filez4Eva/commit/94b5b155c5711800866c29b262ffd0e1fc1a2f3c))
+
+
 ## v6.3.0 (2026-12-26)
 
 ### Features
