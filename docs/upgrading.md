@@ -132,10 +132,11 @@ Differences to be aware of:
   the cabinet saved before classify is used. Confirm (c) now saves the
   proposed record as it is, without prompts; update (u) edits the values,
   and redo (r) changes the cabinet and classifies again.
-- [Given data](given-data.md) (`--cabinet`, `--date`, `--field` and a record
-  on stdin; not on `ingest`) works on every stage command, for every
-  document in the run: the new files, the intake, or the documents named
-  by ID. Only the
+- [Given data](given-data.md) (`--cabinet`, `--date` and `--field`, and a
+  record on stdin on every stage command but `ingest`) works on every stage
+  command, for every document in the run: the new files on `ingest`, and
+  on the other stage commands the documents in the intake or the ones
+  named by ID. Only the
   values you don't give are classified, and with every value given there
   is no model call and no review. Missing values are never prompted for:
   the model proposes them and you confirm or update them at review. `-c
