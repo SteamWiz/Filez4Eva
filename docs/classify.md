@@ -132,4 +132,8 @@ Other rules:
 - The whole configuration (cabinets and doctypes) and the given data are
   checked before any file is touched.
 
-Nothing is stowed: the document stays in the intake.
+By default `classify` runs on through review and stow, so each document
+ends up stowed (see [Everything forward](pipeline.md#everything-forward)).
+The document stays in the intake only with `--through classify` or
+`--through review`, or when a run with no terminal stops it before review
+(see [No terminal, no review](pipeline.md#no-terminal-no-review)).

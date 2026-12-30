@@ -49,14 +49,16 @@ You choose each document's cabinet; the AI model never picks it. It is
 chosen before the document is classified, so the model fills in that
 cabinet's fields, guided by its description, field guidance and learned
 values. This happens one document at a time, in the per-document part of
-`classify`, `review` and `stow` (whichever runs classify for it). The
+`ingest`, `transcribe`, `classify`, `review` and `stow` (whichever runs
+classify for it, since each one goes on through classify). The
 first of these that applies wins:
 
 1. **The cabinet already saved for the document** (`results.given.cabinet`
    in its [sidecar](sidecar.md); for a sidecar from before
    `results.given`, the cabinet in `results.review` or `results.classify`).
-2. **`--cabinet NAME` (or `-c NAME`)** on `classify`, `review` or `stow`,
-   for every document in the run (or `cabinet` in a record on stdin).
+2. **`--cabinet NAME` (or `-c NAME`)** on `ingest`, `transcribe`,
+   `classify`, `review` or `stow`, for every document in the run (or
+   `cabinet` in a record on stdin, on every stage command but `ingest`).
 3. **The only cabinet**, when just one is configured: no prompt.
 4. **A `Cabinet:` prompt** for that document, after its `Classifying NAME
    (ORIGINAL NAME)` line (see [Progress output](pipeline.md#progress-output)), with tab completion of the cabinet names. An unknown

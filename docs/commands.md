@@ -3,9 +3,13 @@
 `filez4eva --help` lists the commands, and `filez4eva COMMAND --help`
 describes a command and its options.
 
-Global options:
-- `--config PATH`: Specify path to config file
-- `--debug`: Enable debug output
+Global options (before the command):
+- `--config, -c CONFIG`: Path to the configuration file (see
+  [Configuration](configuration.md))
+- `--stream, -s STREAM`: A file to read instead of stdin (the source
+  metadata for `ingest`, a given-data record for the other stage commands)
+- `--ui, -u UI`: The user interface for prompts and menus (`shell`, the
+  default, is the only one)
 
 Every stage command runs its stage and every later one, through stow
 (see [Everything forward](pipeline.md#everything-forward)).

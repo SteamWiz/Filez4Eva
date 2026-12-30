@@ -126,7 +126,9 @@ Other rules:
 - The whole configuration (cabinets and doctypes) and the given data are
   checked before any file is touched.
 
-Nothing is stowed: the document stays in the intake. To review and stow in
-one pass, use [`stow`](stow.md). To type a record in without the
+Each confirmed or updated document is then stowed (see
+[Everything forward](pipeline.md#everything-forward)). With
+`--through review`, nothing is stowed: the document stays in the intake
+and its path is printed, ready for [`stow`](stow.md). To type a record in without the
 AI, use `review --manual` (see
 [Filing without the AI](recovery.md#filing-without-the-ai)).
