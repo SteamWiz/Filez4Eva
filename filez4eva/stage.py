@@ -1,10 +1,11 @@
 """Shared logic for the stage commands (transcribe, classify, review and
 stow, and ingest's run after it ingests): which documents a run works on
-(the documents in the intake, or the ones named by ID, stowed ones
-included), the stages it runs (its own and every later one, through stow
-or --through STAGE), the order of work (a transcribe batch, then a
-per-file cycle through the later stages), the `results` in each
-document's X.yml sidecar, and per-file errors."""
+(the documents in the intake at the command's stage, or the ones named by
+ID, stowed ones included), the stages it runs (its own and every later
+one, through stow or --through STAGE; never an earlier one), the order of
+work (a transcribe batch, then a per-file cycle through the later
+stages), the `results` in each document's X.yml sidecar, and per-file
+errors, each naming the stage that failed."""
 
 from pathlib import Path
 import sys
@@ -19,7 +20,7 @@ from filez4eva.command import ingest_command
 from filez4eva.command.ingest_command import (
     ARCHIVE, files, intake_dir, intake_lock, intake_path, sidecar_path,
     top_level_documents, write_sidecar)
-from filez4eva.documents import Documents, NotIngested
+from filez4eva.documents import Documents, NotIngested, document_id
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import DATE_FIELD, FIELD_NAME, Field, check_value
 
@@ -165,6 +166,12 @@ def progress(path: Path) -> int:
         results = load_sidecar(path)['results']
     except Filez4EvaError:
         return -1
+    return latest(results)
+
+
+def latest(results: dict) -> int:
+    """The position in STAGES of the latest stage in a document's results,
+    or -1 if there is none"""
     return max((index for index, stage in enumerate(STAGES)
                 if results.get(stage) is not None), default=-1)
 
@@ -225,7 +232,13 @@ def add_forward_args(parser: WizParser, stage: str, manual_ok: bool):
         '--field', '-f', action='append', metavar='NAME=VALUE',
         help="given data: the value of a field for every document in the "
         "run (repeatable)")
-    if manual_ok:
+    if manual_ok and stage == STOW:
+        parser.add_argument(
+            '--manual', action='store_true',
+            help="file without the AI: a document with complete given "
+            "data is ready to stow with no transcript or classify result "
+            "(no API key needed, any file type); nothing is prompted for")
+    elif manual_ok:
         parser.add_argument(
             '--manual', action='store_true',
             help="file without the AI: no transcribe or classify (no API "
@@ -234,12 +247,14 @@ def add_forward_args(parser: WizParser, stage: str, manual_ok: bool):
             "confirm it at the review menu")
 
 
-def forward_help(manual_ok: bool, stdin: bool = True) -> list:
+def forward_help(manual_ok: bool, stdin: bool = True,
+                 stage: str = None) -> list:
     """Paragraphs of `filez4eva COMMAND --help` on the later stages,
     shared by the stage commands and ingest: no terminal, the cabinet,
     given data, --manual (for manual_ok) and progress. Without stdin,
     given data doesn't come from stdin (ingest's stdin is source
-    metadata)."""
+    metadata). stage is the command's own stage: stow's --manual
+    prompts for nothing."""
     record = " and a YAML record on stdin (`cabinet`, and the fields " \
         "under `data`)" if stdin else ""
     flags = "; flags win over stdin" if stdin else ""
@@ -267,7 +282,17 @@ def forward_help(manual_ok: bool, stdin: bool = True) -> list:
         "differs from one already given for a document, or any value "
         "for a document already classified, fails that document "
         "(equal values are fine)."]
-    if manual_ok:
+    if manual_ok and stage == STOW:
+        paragraphs.append(
+            "Manual: with --manual, a document whose given data is "
+            "complete (the cabinet and every field) is ready to stow even "
+            "if it has no transcript or classify result, so no API key is "
+            "needed and any file type will do; it is stowed with the "
+            "given record. Nothing is prompted for: a document without "
+            "complete given data still needs a review, and to type its "
+            "fields in, run filez4eva review --manual ID. A reviewed "
+            "document needs no transcript to be stowed.")
+    elif manual_ok:
         paragraphs.append(
             "Manual: with --manual, nothing is transcribed or "
             "classified, so no API key is needed and any file type "
@@ -310,8 +335,8 @@ class StageCommand(Filez4EvaCommand):
     """Base for the stage commands. A subclass sets `name`, `stage` (its
     key under `results`), `done` (the status label, e.g. 'Transcribed') and
     `doing`, and implements `act`. A run of any stage command takes each
-    document through its stage and every later one, through stow (or
-    --through STAGE): see run."""
+    document at its stage through it and every later one, through stow (or
+    --through STAGE), and never runs an earlier stage: see run."""
 
     # Key under `results` in X.yml
     stage: str = None
@@ -348,11 +373,17 @@ class StageCommand(Filez4EvaCommand):
     # blank (or given) prompts
     manual: bool = False
 
-    # The documents of this run that transcribe can't handle (an
-    # unsupported file type), found by the transcribe batch of a run that
-    # goes on to review, and filed as under --manual (see manual_for). Set
-    # by run() and shared with the run's other stage commands.
-    untranscribable: frozenset = frozenset()
+    # The documents of this run filed as under --manual (see manual_for):
+    # the ones transcribe can't handle (an unsupported file type) in a run
+    # that goes on to review, and the ones whose review is re-opened with
+    # no classify result to propose from (reviewed by hand, or from
+    # complete given data). Set by run() and shared with the run's other
+    # stage commands.
+    by_hand: frozenset = frozenset()
+
+    # The named documents in the intake that haven't reached this stage,
+    # with the error each one fails with (see select and needs)
+    waiting: dict = None
 
     # The documents named on the command line (each an ID, a name in the
     # intake, or a path; see Documents.find), in the intake or stowed, to
@@ -425,29 +456,57 @@ class StageCommand(Filez4EvaCommand):
         works on, which stages it runs and in what order, shared by the
         stage commands"""
         later = STAGES[STAGES.index(cls.stage):]
+        earlier = STAGES[1:STAGES.index(cls.stage)]
+        if cls.stage == STOW:
+            ready = ("every document in the intake that is ready to stow: "
+                     "reviewed, or with complete given data")
+        elif earlier:
+            ready = (f"every document in the intake at {cls.stage} (it has "
+                     f"had {' and '.join(earlier)}, or doesn't need "
+                     f"{'it' if len(earlier) == 1 else 'them'}) that hasn't "
+                     f"had {cls.stage} yet")
+        else:
+            ready = f"every document in the intake that hasn't had " \
+                f"{cls.stage} yet"
+        if cls.stage == REVIEW:
+            ready += (", and every document still in the intake that was "
+                      "reviewed already (e.g. one that failed to stow), "
+                      "whose review is re-opened as with its ID")
         paragraphs = [
             f"Everything forward: {cls.name} runs its stage and every "
             f"later one ({', '.join(later)}), so each document ends up "
             "stowed. --through STAGE stops each document after STAGE "
             f"(e.g. --through {cls.stage} for just this stage); a STAGE "
-            "before this one is an error.",
+            "before this one is an error."
+            + (f" Never backwards: {cls.name} never runs an earlier stage "
+               f"({', '.join(earlier)}). A file of a type transcribe can't "
+               "handle needs neither transcribe nor classify in a run that "
+               "goes on to review, and complete given data stands in for "
+               "classify and review." if earlier else ""),
             "Which documents: given IDs, just those documents in the "
             "intake or stowed, in the order given, each carried on from "
             "this stage: "
             "a document that already had it (or a later one) has it done "
-            "again, and every later stage too, while a stage it lacks "
-            "before this one runs first. An ID is the stamp at the start "
+            "again, and every later stage too"
+            + (", while one that hasn't reached it yet fails, untouched, "
+               "naming the stage it needs next and the command to run "
+               "(e.g. Not classified yet: run filez4eva classify ID), and "
+               "the run carries on with the others" if earlier else "")
+            + ". An ID is the stamp at the start "
             "of a document's name in the intake (e.g. 20261025-140307-042 "
             "for 20261025-140307-042.pdf); its name there, its "
             "transcript's or its sidecar's, or a path to any of those, "
-            "will do too. With no IDs, every document in the intake that "
-            + ("is there (all of them)" if cls.stage == STOW
-               else f"hasn't had {cls.stage} yet (documents already past "
-               "it are left alone)")
+            f"will do too. With no IDs, {ready}"
+            + (" (documents already past it are left alone)"
+               if not earlier else
+               " (documents at an earlier stage are left alone)"
+               if cls.stage in (REVIEW, STOW) else
+               " (documents at an earlier stage, or already past it, are "
+               "left alone)")
             + ", taken from where it is; a file there without an X.yml "
             "sidecar is left alone with a note (stowed documents are only "
             "ever redone when named). New files go through `filez4eva "
-            "ingest PATH`.",
+            "ingest PATH`, which takes them through every stage.",
             "Stowed documents: name them by ID, or with --stowed PATH "
             "(where the document or its transcript was stowed; one or "
             "more, so a shell glob works), mixed with documents in the "
@@ -463,10 +522,11 @@ class StageCommand(Filez4EvaCommand):
             "no terminal when it needs a review) fails it before it is "
             "touched; `filez4eva unstow ID` takes a document out of storage "
             "instead."]
-        paragraphs.extend(forward_help(cls.manual_ok))
+        paragraphs.extend(forward_help(cls.manual_ok, stage=cls.stage))
         paragraphs.append(
             "Order: every document that needs it is transcribed first, "
-            "in one batch. Then the documents are taken one at a time "
+            "in one batch (only in a run that starts at transcribe). Then "
+            "the documents are taken one at a time "
             "through the remaining stages, each one finishing before the "
             "next one starts. With no IDs, the most advanced documents "
             "come first (the latest stage they've had, then name order).")
@@ -483,9 +543,11 @@ class StageCommand(Filez4EvaCommand):
             help="a document in the intake or stowed: its ID, its name in "
             "the intake, its transcript's or sidecar's, or a path to any of "
             "those in the intake or its archive (taken in the order given). "
-            "Default: every document in the intake that "
-            + ("is there" if cls.stage == STOW
-               else f"hasn't had {cls.stage} yet"))
+            "Default: every document in the intake "
+            + ("ready to stow" if cls.stage == STOW
+               else "not reviewed yet or still in the intake after review"
+               if cls.stage == REVIEW
+               else f"at {cls.stage} that hasn't had it yet"))
         parser.add_argument(
             '--stowed', action='extend', nargs='+', metavar='PATH',
             help="a stowed document to redo, by where it, or its "
@@ -615,9 +677,88 @@ class StageCommand(Filez4EvaCommand):
 
     def manual_for(self, path: Path) -> bool:
         """True if the document is filed without transcribe or classify:
-        the run is --manual, or transcribe can't handle this document (see
-        transcribe_all)"""
-        return self.manual or path in self.untranscribable
+        the run is --manual, or the document is in by_hand (transcribe
+        can't handle it, or its review is re-opened with no classify
+        result)"""
+        return self.manual or path in self.by_hand
+
+    def complete_given(self, results: dict) -> bool:
+        """given_complete, but False where it would raise (a --field the
+        document's cabinet lacks fails the document in its turn)"""
+        try:
+            return self.given_complete(results)
+        except Filez4EvaError:
+            return False
+
+    def needs(self, document: Path, results: dict, file: Path = None):
+        """The first stage before this command's own that the document
+        still needs, or None if it is at this command's stage: every stage
+        before it is done, or isn't needed. Transcribe isn't needed under
+        --manual, for a document with a review (when the run starts at
+        review or later: classify needs a transcript), or for a file
+        transcribe can't handle in a run that goes on to review (#106).
+        Classify isn't needed for a document with a review, under
+        --manual, for such a file, or when the document's given data is
+        complete (see given_complete). Review isn't needed when the given
+        data is complete. A document at the stage that is to be filed by
+        hand (see by_hand) is added there, with a note on stderr for a file
+        transcribe can't handle. file is where the document's file is (its
+        stowed location, for a stowed one); by default, document."""
+        # Imported here: the transcribe command imports this module
+        from filez4eva.command.transcribe_command import (
+            cannot_transcribe, unsupported)
+        position = STAGES.index(self.stage)
+        reviewed = results.get(REVIEW) is not None
+        file = file or document
+        unsupported_file = False
+        if position > STAGES.index(BATCH_STAGE) \
+                and results.get(BATCH_STAGE) is None and not reviewed \
+                and not self.manual and self.reaches(REVIEW):
+            unsupported_file = cannot_transcribe(file)
+        by_hand = self.manual or unsupported_file
+        if position > STAGES.index(BATCH_STAGE) \
+                and results.get(BATCH_STAGE) is None and not by_hand \
+                and not (reviewed and position >= STAGES.index(REVIEW)):
+            return BATCH_STAGE
+        if position > STAGES.index(CLASSIFY) \
+                and not reached(results, CLASSIFY) and not by_hand \
+                and not self.complete_given(results):
+            return CLASSIFY
+        if position > STAGES.index(REVIEW) and not reviewed \
+                and not self.complete_given(results):
+            return REVIEW
+        if unsupported_file:
+            self.app.ui.send(
+                f"Can't transcribe {document.name} (unsupported file type "
+                f"{unsupported(file).suffix}); classification skipped",
+                Emphasis.INFO)
+            self.by_hand.add(document)
+        elif self.stage == REVIEW and reviewed and not self.manual \
+                and results.get(CLASSIFY) is None:
+            # Nothing classified to propose: the review is re-opened as
+            # under --manual
+            self.by_hand.add(document)
+        return None
+
+    def given_error(self, document: Path, results: dict):
+        """The error the run's given data gives for a document (see
+        check_given and given_complete), or None: a named document that
+        isn't at this stage fails with it rather than with not_yet, as the
+        given data is what kept it from counting as reviewed"""
+        try:
+            self.check_given(document, results)
+            self.given_complete(results)
+        except Filez4EvaError as error:
+            return error
+        return None
+
+    def not_yet(self, stage: str, document: Path) -> Filez4EvaError:
+        """The error for a document that hasn't reached this command's
+        stage: the stage it needs next and the command that runs it"""
+        done = stage_classes()[stage].done.lower()
+        return Filez4EvaError(
+            f"Not {done} yet: run filez4eva {stage} "
+            f"{document_id(document.name)}")
 
     def check_given(self, path: Path, results: dict):
         """Raise Filez4EvaError if the run's given data conflicts with the
@@ -819,33 +960,81 @@ class StageCommand(Filez4EvaCommand):
         """Return (documents, message): the documents the run works on,
         listed before anything moves, and what to say if there are none.
         With documents named (by ID or --stowed), those documents in the
-        order given, each once, as paths in the intake (see named), and
-        the ones that already had this stage or a later one, stowed ones
-        included, are to have it again (redone). Otherwise the documents
-        in the intake that haven't had this stage yet (for stow, all of
-        them), in name order, with a note on stderr for each file there
-        that isn't ingested (it is left alone). Raises Filez4EvaError,
-        before anything moves, if a named document can't be found (see
-        Documents.find and StowedDocuments)."""
+        order given, each once, as paths in the intake (see named): the
+        ones that already had this stage or a later one, stowed ones
+        included, are to have it again (redone), and each one in the
+        intake that hasn't reached this stage (see needs) is kept in
+        waiting, to fail without being touched. Otherwise the documents
+        in the intake at this stage (see needs) that haven't had it yet
+        (for stow, all those reviewed), and for review also the ones
+        reviewed already (e.g. after a failed stow), whose review is
+        re-opened (redone); in name order, with a note on stderr for each
+        file there that isn't ingested (it is left alone). Documents at
+        an earlier stage are left alone: no earlier stage runs. Raises
+        Filez4EvaError, before anything moves, if a named document can't
+        be found (see Documents.find and StowedDocuments)."""
         position = STAGES.index(self.stage)
         self.stowed_named = {}
+        self.waiting = {}
         if self.is_named:
             named = self.named(intake)
-            self.redone = frozenset(
-                document for document in named
-                if document in self.stowed_named
-                or progress(document) >= position)
+            redone = set()
+            for document in named:
+                stowed = self.stowed_named.get(document)
+                if stowed is not None:
+                    redone.add(document)
+                    # Checked when it was looked up: a mapping with a stow
+                    results = stowed.data['results']
+                    file = stowed.location
+                else:
+                    try:
+                        results = load_sidecar(document)['results']
+                    except Filez4EvaError:
+                        # Reported when the run gets to it
+                        continue
+                    file = document
+                    if latest(results) >= position:
+                        redone.add(document)
+                missing = self.needs(document, results, file)
+                if missing is not None:
+                    self.waiting[document] = self.given_error(
+                        document, results) or self.not_yet(missing, document)
+            self.redone = frozenset(redone)
             return named, None
         found, strays = top_level_documents(intake, intake)
         for stray in strays:
             self.app.ui.send(
                 f"Not ingested: {stray} (left alone; filez4eva ingest "
                 f"{intake} ingests it)", Emphasis.INFO)
-        todo = [document for document in found
-                if progress(document) < position]
+        todo, redone, past, behind = [], set(), 0, 0
+        for document in found:
+            try:
+                results = load_sidecar(document)['results']
+            except Filez4EvaError:
+                # Reported when the run gets to it
+                todo.append(document)
+                continue
+            done = latest(results)
+            if done >= position:
+                # Review re-opens a review still in the intake (e.g. after
+                # a failed stow)
+                if self.stage != REVIEW or done > position:
+                    past += 1
+                    continue
+                redone.add(document)
+            if self.needs(document, results) is not None:
+                behind += 1
+                redone.discard(document)
+                continue
+            todo.append(document)
+        self.redone = frozenset(redone)
         if found and not todo:
-            return todo, (f"Nothing to {self.name} ({files(len(found))} "
-                          f"already {self.done.lower()})")
+            counts = []
+            if past:
+                counts.append(f"{files(past)} already {self.done.lower()}")
+            if behind:
+                counts.append(f"{files(behind)} at an earlier stage")
+            return todo, f"Nothing to {self.name} ({', '.join(counts)})"
         reason = 'no documents ingested in the intake' if strays \
             else 'the intake is empty'
         return todo, f"Nothing to {self.name}: {reason}"
@@ -923,8 +1112,9 @@ class StageCommand(Filez4EvaCommand):
             add(intake / found.name, found)
         return paths
 
-    def fail(self, entry: list, error: Exception):
-        """Report a document that failed; the run carries on without it"""
+    def fail(self, entry: list, error: Exception, stage: str = None):
+        """Report a document that failed at a stage (by default, this
+        command's); the run carries on without it"""
         document, current = entry
         self.failed += 1
         self.failing.add(document)
@@ -933,7 +1123,7 @@ class StageCommand(Filez4EvaCommand):
         if stowed is not None:
             document, moved = stowed.id, f" (stowed at {stowed.location})"
         self.app.ui.send(
-            f"Failed to {self.name} {document}{moved}: {error}",
+            f"Failed to {stage or self.stage} {document}{moved}: {error}",
             Emphasis.ERROR)
 
     def refuse(self, stowed):
@@ -1021,17 +1211,21 @@ class StageCommand(Filez4EvaCommand):
                 if stage not in again}
 
     def transcribe_all(self, work: list, transcriber, lines: list) -> list:
-        """The transcribe batch: transcribe every document that still needs
-        it, before any later stage starts. A document with a review needs
+        """The transcribe batch, in a run that starts at transcribe (in any
+        other, nothing is transcribed): transcribe every document that
+        still needs it, before any later stage starts. A document with a
+        review needs
         no transcript to be stowed. In a run that goes on to review, a
         document of a type transcribe can't handle (UnsupportedFileType)
         doesn't fail: it is noted once on stderr and added to
-        untranscribable, so the rest of the run files it as under --manual
+        by_hand, so the rest of the run files it as under --manual
         (no classify, no transcript). Every other error fails the
         document. Return the entries that didn't fail."""
         # Imported here: the transcribe command imports this module
         from filez4eva.command.transcribe_command import UnsupportedFileType
-        if transcriber is None:
+        # Only a run that starts at transcribe transcribes: no earlier
+        # stage ever runs
+        if transcriber is None or self.stage != BATCH_STAGE:
             return work
         # Files transcribe can't handle are filed by hand at review
         fallback = self.reaches(REVIEW)
@@ -1049,14 +1243,14 @@ class StageCommand(Filez4EvaCommand):
                         lines.append(line)
             except UnsupportedFileType as error:
                 if not fallback:
-                    self.fail(entry, error)
+                    self.fail(entry, error, BATCH_STAGE)
                     continue
                 self.app.ui.send(
                     f"Can't transcribe {current.name} (unsupported file type "
                     f"{error.suffix}); classification skipped", Emphasis.INFO)
-                self.untranscribable.add(current)
+                self.by_hand.add(current)
             except (Filez4EvaError, OSError) as error:
-                self.fail(entry, error)
+                self.fail(entry, error, BATCH_STAGE)
                 continue
             kept.append(entry)
         return kept
@@ -1082,22 +1276,28 @@ class StageCommand(Filez4EvaCommand):
         and every later stage, with no give if it has a cabinet saved, so
         it always reaches the review menu; with none saved (e.g. transcribe
         ID on a document never classified), it is given one first, as
-        without an ID. When the run can't prompt (no terminal), a document
-        stops before review, ready for `filez4eva review`. Each line of the
-        run's last stage is kept for stdout. StopRun from act ends the
-        run."""
+        without an ID. A stage before this command's never runs (select
+        takes only documents at this stage): a document that would need one
+        fails, untouched, unless complete given data stands in for it. When
+        the run can't prompt (no terminal), a document stops before review,
+        ready for `filez4eva review`. A failure names the stage it happened
+        at (given data that conflicts counts at the first stage left). Each
+        line of the run's last stage is kept for stdout. StopRun from act
+        ends the run."""
+        position = STAGES.index(self.stage)
         for entry in work:
             document, current = entry
             self.announced = None
+            # The stage a failure is reported at
+            stage = self.stage
             try:
-                results = load_sidecar(current)['results']
-                self.check_given(current, results)
+                saved = load_sidecar(current)['results']
                 # A document done again keeps the cabinet saved for it; one
                 # with none saved yet (never classified or reviewed) is
                 # given one as any other document is
                 redo = current in self.redone \
-                    and saved_cabinet(results) is not None
-                results = self.outstanding(current, results)
+                    and saved_cabinet(saved) is not None
+                results = self.outstanding(current, saved)
                 # A document transcribe can't handle is filed as under
                 # --manual: no classify
                 manual = self.manual_for(current)
@@ -1105,6 +1305,18 @@ class StageCommand(Filez4EvaCommand):
                         if not reached(results, command.stage)
                         and not (manual and command.stage == CLASSIFY)]
                 stages = [command.stage for command in todo]
+                # Forward only: a stage before this command's never runs
+                # (select takes only documents at this stage), except
+                # classify and review when complete given data stands in
+                # for them
+                early = [name for name in stages
+                         if STAGES.index(name) < position]
+                if early and (redo or not set(early) <= set(GIVEN_STAGES)
+                              or not self.given_complete(results)):
+                    raise self.not_yet(early[0], current)
+                if stages:
+                    stage = stages[0]
+                self.check_given(current, saved)
                 # A classified document still needing review gets the
                 # record too when its given data is complete (check_given
                 # passed, so it equals the classified values)
@@ -1123,6 +1335,7 @@ class StageCommand(Filez4EvaCommand):
                     if self.last in GIVEN_STAGES:
                         lines.append(str(current))
                 for command in todo:
+                    stage = command.stage
                     if command.stage == REVIEW and not self.tty:
                         self.stopped += 1
                         break
@@ -1135,7 +1348,7 @@ class StageCommand(Filez4EvaCommand):
                 self.counts[outcome.label] = \
                     self.counts.get(outcome.label, 0) + 1
             except (Filez4EvaError, OSError) as error:
-                self.fail(entry, error)
+                self.fail(entry, error, stage)
             finally:
                 # A stowed document taken out is stowed again or put back
                 # before the next document starts (also on quit or
@@ -1144,8 +1357,10 @@ class StageCommand(Filez4EvaCommand):
 
     def run(self) -> str:
         """Run the stage, and every later one up to the last (see
-        prepare), on the selected documents (see select): transcribe every
-        document that needs it, then take each document in turn through
+        prepare), on the selected documents (see select): fail the named
+        ones that haven't reached this stage (see waiting), untouched,
+        transcribe every document that needs it (a run of transcribe),
+        then take each document in turn through
         the remaining stages (see cycle). If there is nothing to do, say so
         in the status. Set the status and return the lines of the last
         stage. If any document fails, it is reported and the run carries
@@ -1154,14 +1369,14 @@ class StageCommand(Filez4EvaCommand):
         its label) or end the run early (StopRun). Documents stopped before
         review for want of a terminal are noted on stderr."""
         self.prepare()
-        # Documents transcribe can't handle, shared with the run's other
-        # commands (review files them as under --manual)
-        self.untranscribable = set()
+        # Documents filed by hand (see by_hand), shared with the run's
+        # other commands (review files them as under --manual)
+        self.by_hand = set()
         # Stowed documents taken out to be redone, shared too (review
         # records no learned values for them)
         self.restowing = {}
         for command in self.pipeline:
-            command.untranscribable = self.untranscribable
+            command.by_hand = self.by_hand
             command.restowing = self.restowing
         intake = intake_dir(self.app.config)
         todo, empty = self.select(intake)
@@ -1193,6 +1408,11 @@ class StageCommand(Filez4EvaCommand):
         work = [[document, document] for document in todo]
         everything = list(work)
         quitted = False
+        # Named documents that haven't reached this stage fail untouched
+        for entry in list(work):
+            if entry[0] in self.waiting:
+                self.fail(entry, self.waiting[entry[0]])
+                work.remove(entry)
         try:
             work = self.take_out(work, intake)
             kept = self.transcribe_all(work, transcriber, lines)
@@ -1219,8 +1439,8 @@ class StageCommand(Filez4EvaCommand):
                 print('\n'.join(lines))
             total = len(todo) if self.prior_total is None \
                 else self.prior_total
-            raise Filez4EvaError(
-                f"{failed} of {files(total)} failed to {self.name}")
+            # Each failure names its stage: the run's may have several
+            raise Filez4EvaError(f"{failed} of {files(total)} failed")
         labels = [status_label(label, count)
                   for label, count in self.counts.items() if count]
         if quitted:

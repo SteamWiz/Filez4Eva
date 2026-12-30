@@ -78,7 +78,7 @@ e.g. `filez4eva ingest --through classify -c NAME ~/Scans`.
   `Cabinet memories given, but 20261025-140307-042.pdf already has cabinet accounts`;
   the run carries on with the others. For example,
   `filez4eva classify --through classify -c accounts` followed by
-  `filez4eva stow -c memories` fails every document classified. The
+  `filez4eva review -c memories` fails every document classified. The
   same cabinet is fine.
 - A `cabinet` key in a record on stdin (see [Given data](given-data.md))
   counts as `--cabinet NAME` when there is no `--cabinet`. An unknown name

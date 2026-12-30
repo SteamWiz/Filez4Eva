@@ -128,6 +128,19 @@ class TestCommands(WizLibTestCase):
                     self.assertNotIn('--only', out)
                     self.assertIn(f'Everything forward: {name} runs its '
                                   'stage and every later one', out)
+                    # #131: never backwards
+                    if name != 'transcribe':
+                        self.assertIn(f'Never backwards: {name} never runs '
+                                      'an earlier stage', out)
+                        self.assertIn("one that hasn't reached it yet "
+                                      'fails, untouched, naming the stage '
+                                      'it needs next and the command to '
+                                      'run', out)
+                    if name == 'review':
+                        self.assertIn('every document still in the intake '
+                                      'that was reviewed already (e.g. one '
+                                      'that failed to stow), whose review '
+                                      'is re-opened', out)
                     self.assertIn('--through STAGE stop each document after '
                                   'this stage', out)
                     self.assertIn('Progress: on stderr, a line before each '

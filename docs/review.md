@@ -16,14 +16,21 @@ no terminal stops before review (see
 
 `review` works on documents in the [intake](configuration.md#intake), selected as in
 [Which documents, in what order](pipeline.md#which-documents-in-what-order): the
-documents in the intake not reviewed yet (no IDs), or the ones named by ID
-(new files go through [`ingest`](ingest.md) first). Every document that needs it is
-[transcribed](transcribe.md) first, in one batch. Then the documents come one at a
-time: each is [classified](classify.md) if it hasn't been, then
-reviewed and stowed, before the next one; its cabinet is chosen before it is
-classified, as for `classify` (`--cabinet NAME` or `-c NAME` is accepted
-here too, as are `--date`, `--field` and a record on stdin; see
-[Given data](given-data.md)). With no IDs, the documents already classified come first. So
+documents in the intake that are [classified](classify.md) and not
+reviewed yet, and those reviewed already but still in the intake (e.g. one
+that failed to stow), whose review is re-opened (no IDs); or the ones named
+by ID (new files go through [`ingest`](ingest.md) first). `review` never
+runs an earlier stage: it never transcribes or classifies a document. With
+no IDs, a document not classified yet (or whose transcription failed) is
+left alone; named by ID, it fails, unchanged, with the command to run
+(e.g. `Not classified yet: run filez4eva classify ID`). A file of a type
+transcribe can't handle, or a run with `--manual`, needs no
+classification: it is reviewed at blank prompts (see
+[Filing without the AI](recovery.md#filing-without-the-ai)). The documents
+come one at a time: each is reviewed and stowed, before the next one
+(`--cabinet NAME` or `-c NAME` is accepted here too, as are `--date`,
+`--field` and a record on stdin; see [Given data](given-data.md)). With no
+IDs, the documents reviewed already come first. So
 the usual unattended flow is
 `filez4eva ingest --through classify -c NAME ~/Scans`, then
 `filez4eva review`; to review just one document, give its ID:
@@ -101,11 +108,11 @@ The status on stderr counts the files, e.g.
 
 Other rules:
 
-- With no IDs, a document that already has `results.review` isn't offered
-  again (if every document has it, the status is
-  `Nothing to review (1 file already reviewed)`). To review it again, name
-  it: `filez4eva review ID` re-opens its review (see
+- With no IDs, a document that already has `results.review` but is still
+  in the intake (e.g. it failed to stow) is offered again: its review is
+  re-opened, as `filez4eva review ID` does (see
   [Reviewing a document again](recovery.md#reviewing-a-document-again)).
+  The old review stays until the new one is saved.
 - A stowed document can be named too, by ID or with `--stowed PATH`: it
   is taken out of storage, its review re-opened, and it is stowed again
   where the confirmed record says; quit, skip or a failure leaves it
@@ -114,13 +121,14 @@ Other rules:
 - With [complete given data](given-data.md) (the cabinet and every field),
   a document isn't classified or shown: the record is saved as
   `results.review` with `input: true`, and counted as `Given`.
-- If a document fails (an earlier stage fails, its `results.classify` can't
+- If a document fails (it isn't classified yet, its `results.classify` can't
   be used, its saved cabinet isn't configured when you confirm or update
   (redo can choose a configured one), a `--cabinet` differs from the
   cabinet saved for it, given data conflicts with it, classifying it again
   at redo fails, or its
   sidecar can't be read), the error is
-  reported on stderr
+  reported on stderr, naming the stage that failed (`Failed to review ...`,
+  or `Failed to stow ...` when stowing it fails),
   and the run carries on with the next file. At the end, the result paths
   are printed and `review` exits non-zero.
 - The whole configuration (cabinets and doctypes) and the given data are

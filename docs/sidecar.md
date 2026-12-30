@@ -69,8 +69,8 @@ results:
   if an `X.md` is there.
 - `length`: the length of the document's text in characters.
 
-Before a document is classified (by `classify`, or by `review` or `stow`
-running classify first), its cabinet is chosen (see
+Before a document is classified (by `classify`, or by `ingest` or
+`transcribe` carrying it forward), its cabinet is chosen (see
 [How a document's cabinet is chosen](cabinets.md#how-a-documents-cabinet-is-chosen))
 and saved as `results.given`, with any [given](given-data.md) field values,
 before the model is asked:

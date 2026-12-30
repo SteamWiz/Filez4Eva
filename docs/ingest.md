@@ -125,4 +125,6 @@ the run carries on with the next file (and the files that were ingested
 go on to the later stages); at the end the result paths are printed and
 `ingest` exits non-zero. Ingesting a single file that fails also exits
 non-zero. A document that fails at a later stage stays in the intake with
-the stages it finished, and counts as failed in the same way.
+the stages it finished, and counts as failed in the same way; the message
+names the stage that failed, e.g. `Failed to stow ...` (only a file that
+couldn't be ingested gets `Failed to ingest ...`).

@@ -12,8 +12,8 @@ account:
 
 - The values are recorded when a document's record is accepted, that is
   when `results.review` is saved: at [review](review.md) (in
-  `review`, or in `stow` for a document not reviewed yet) on confirm or
-  update, or from [complete given data](given-data.md) (`input: true`).
+  `review`, or in the run of an earlier stage command that goes on to
+  review) on confirm or update, or from [complete given data](given-data.md) (`input: true`).
   Wherever a value came from (the model, flags, stdin or a prompt), each
   document counts once. `classify` without complete given data records
   nothing, and `stow` records nothing: a document's values stay counted

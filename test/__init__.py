@@ -49,3 +49,18 @@ def new_documents(new, intake) -> list:
     from pathlib import Path
     new = Path(new)
     return ingest_dir(new, intake) if new.is_dir() else [ingest(new, intake)]
+
+
+def stage_command(command_class, app, intake, path=None, new=None, **vals):
+    """The stage command a test runs: command_class on path (see
+    documents), or, for new files (new: a file or directory), the run
+    that `filez4eva ingest` starts after ingesting them: a transcribe run
+    on their IDs, carried forward through the same options. Stages never
+    run backwards (#131), so only that run takes a new file through every
+    stage."""
+    if new is not None:
+        # Imported here: the stage module imports the commands
+        from filez4eva.command.transcribe_command import TranscribeCommand
+        return TranscribeCommand(
+            app, documents=documents(new_documents(new, intake)), **vals)
+    return command_class(app, documents=documents(path), **vals)

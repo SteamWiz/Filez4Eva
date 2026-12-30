@@ -34,10 +34,11 @@ filez4eva review
 dest=$(filez4eva ingest -c accounts -d 20240213 -f account=royal-bank \
   -f part=visa ~/Desktop/statement.pdf)
 
-# A record on stdin, for a document already in the intake
+# A record on stdin, for a document already in the intake (just ingested,
+# so the run starts at transcribe: no command runs an earlier stage)
 doc=$(filez4eva ingest --through ingest ~/Desktop/statement.pdf)
 printf 'cabinet: accounts\ndata:\n  date: 2024-02-13\n  account: royal-bank\n  part: visa\n' \
-  | filez4eva stow "$doc"
+  | filez4eva transcribe "$doc"
 ```
 
 How given data is used, for each document in the run:

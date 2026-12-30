@@ -18,7 +18,7 @@ from filez4eva import Filez4EvaApp
 from filez4eva.command.ingest_command import read_sidecar, write_sidecar
 from filez4eva.command.transcribe_command import (
     DEFAULT_MODEL, LABELS_KEY, TRANSCRIBE_PROMPT, TranscribeCommand,
-    format_transcript, read_transcript_header, split_header,
+    cannot_transcribe, format_transcript, read_transcript_header, split_header,
     transcribe_file, transcript_body, write_atomically)
 from filez4eva.error import Filez4EvaError
 
@@ -729,7 +729,7 @@ class TestTranscribeCommand(TranscribeTestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"Failed to transcribe {failed}: Transcription failed: "
                       "unsupported", err)
-        self.assertIn('1 of 3 files failed to transcribe', err)
+        self.assertIn('1 of 3 files failed', err)
         self.assertEqual(out.splitlines(), [
             str(self.intake / f'{STAMP}.pdf.md'),
             str(self.intake / '20261025-140307-044.pdf.md')])
@@ -1166,3 +1166,26 @@ class TestTextDocuments(TranscribeTestCase):
         document.unlink()
         with self.assertRaisesRegex(Filez4EvaError, 'must exist'):
             command.act(document)
+
+
+class TestCannotTranscribe(WizLibTestCase):
+    """#131: whether transcribe can handle a file, told without running
+    it (review and stow file such a document by hand)"""
+
+    def test_cannot_transcribe(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases = [('scan.pdf', b'%PDF', False),
+                     ('notes.txt', b'text', False),
+                     ('letter.docx', b'PK\x03\x04\x00\xff\x00', True),
+                     ('missing.docx', None, False)]
+            for name, content, expected in cases:
+                with self.subTest(name=name):
+                    path = folder / name
+                    if content is not None:
+                        path.write_bytes(content)
+                    self.assertEqual(cannot_transcribe(path), expected)
+            path = folder / 'letter.docx'
+            with patch('filez4eva.command.transcribe_command.read_text',
+                       side_effect=OSError('locked')):
+                self.assertFalse(cannot_transcribe(path))

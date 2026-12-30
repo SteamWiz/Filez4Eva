@@ -20,10 +20,12 @@ with no terminal stops before review on its own.
 
 `classify` works on documents in the [intake](configuration.md#intake), selected as in
 [Which documents, in what order](pipeline.md#which-documents-in-what-order): the
-documents in the intake not classified yet (no IDs), or the ones named by
-ID. New files go through [`ingest`](ingest.md) first. Every document that
-needs it is [transcribed](transcribe.md) before the first one is
-classified. So after `filez4eva ingest --through classify -c NAME ~/Scans`,
+documents in the intake that are [transcribed](transcribe.md) and not
+classified yet (no IDs), or the ones named by ID. New files go through
+[`ingest`](ingest.md) first. `classify` never transcribes: with no IDs, a
+document not transcribed yet (e.g. its transcription failed) is left
+alone, and one named by ID fails, unchanged, with
+`Not transcribed yet: run filez4eva transcribe ID`. So after `filez4eva ingest --through classify -c NAME ~/Scans`,
 every file that was in `~/Scans` is in the intake with its transcript
 `X.md` and its sidecar `X.yml`, classified and ready for
 `filez4eva review`.
@@ -105,7 +107,7 @@ results:
 
 With `--through classify`, for each document it classifies, `classify`
 prints the document's path in the intake on stdout. The status on stderr
-counts the files, e.g. `Transcribed 3 files | Classified 3 files`.
+counts the files, e.g. `Classified 3 files`.
 
 Other rules:
 
@@ -116,7 +118,7 @@ Other rules:
   given data, e.g. `filez4eva classify 20261025-140307-042`, then
   reviewed (its review re-opened, if it has one) and stowed. Given data in
   the run must match what it already has.
-- If a document fails (transcription or classification fails, the model's
+- If a document fails (classification fails, the model's
   answer is missing a field, has a field value with no letters or digits,
   or has an unknown doctype, the saved cabinet isn't configured, a
   `--cabinet` differs from the cabinet saved for it, given data conflicts
