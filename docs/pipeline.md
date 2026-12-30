@@ -179,6 +179,10 @@ the next one; a document that fails at any stage is reported on stderr and
 drops out of the run, which carries on with the others (and exits
 non-zero at the end).
 
+To see which documents are left in the intake and the last stage each one
+completed, run `filez4eva list` (see
+[Finding what is in the intake](recovery.md#finding-what-is-in-the-intake)).
+
 `filez4eva --help` lists the commands, and `filez4eva COMMAND --help`
 describes one. Running `filez4eva` with no command is an error. The older
 `stow-file`, `scan-dir` and `process` commands have been removed: see

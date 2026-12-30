@@ -37,7 +37,10 @@ To file a stowed document again with corrected values, name it to a stage
 command: `filez4eva review ID` re-opens its review and stows it again (see
 [Re-filing a document stowed with the wrong values](recovery.md#re-filing-a-document-stowed-with-the-wrong-values)).
 One more command undoes a stow: [`unstow ID`](recovery.md#undoing-a-stow) puts a
-stowed document back in the intake, reviewed.
+stowed document back in the intake, reviewed. And
+[`list`](recovery.md#finding-what-is-in-the-intake) shows what is in the
+intake: one line per document not yet stowed, with its ID, file type,
+cabinet, the last stage it completed and its heading.
 
 The main use case is one command:
 
@@ -121,3 +124,7 @@ How the stages fit together:
   intake, reviewed, to file later. `unstow --stowed PATH...` names
   documents by where they were stowed, several at once. See
   [Undoing a stow](recovery.md#undoing-a-stow).
+- **`list`** shows the documents in the intake (ingested, not yet
+  stowed), oldest first, one line each: ID, file type, cabinet, last stage
+  completed and, once transcribed, heading. It changes nothing. See
+  [Finding what is in the intake](recovery.md#finding-what-is-in-the-intake).

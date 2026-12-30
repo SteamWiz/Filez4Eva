@@ -1,4 +1,4 @@
-"""The command set: the five stage commands and unstow, no default
+"""The command set: the five stage commands, unstow and list, no default
 command, and no stow-file, scan-dir or process"""
 
 from io import StringIO
@@ -26,7 +26,7 @@ class TestCommands(WizLibTestCase):
     def test_the_commands(self):
         names = {c.name for c in Filez4EvaApp.base.family_members('name')}
         self.assertEqual(names, {'ingest', 'transcribe', 'classify',
-                                 'review', 'stow', 'unstow'})
+                                 'review', 'stow', 'unstow', 'list'})
 
     def test_no_default_command(self):
         self.assertIsNone(Filez4EvaApp.base.default)
@@ -62,6 +62,11 @@ class TestCommands(WizLibTestCase):
         self.assertLess(out.index('  ingest '), out.index('  stow '))
         self.assertLess(out.index('  stow '), out.index('To undo a stow'))
         self.assertLess(out.index('To undo a stow'), out.index('  unstow '))
+        self.assertLess(out.index('  unstow '),
+                        out.index('To see what is in the intake'))
+        self.assertLess(out.index('To see what is in the intake'),
+                        out.index('  list '))
+        self.assertLess(out.index('  list '), out.index('Main use'))
         self.assertIn('Main use: `filez4eva ingest ~/Scans` files every '
                       'new scan, reviewing each one. Unattended: `filez4eva '
                       'ingest --through classify -c NAME ~/Scans`, then '
@@ -85,7 +90,9 @@ class TestCommands(WizLibTestCase):
                  'classify prompts for each document'),
                 ('review', 'With --through review, nothing is stowed'),
                 ('stow', 'Given data (--cabinet, --date, --field'),
-                ('unstow', 'Undo a stow. Name each document by its ID')]:
+                ('unstow', 'Undo a stow. Name each document by its ID'),
+                ('list', 'List the documents in the intake (ingested but '
+                 'not yet stowed), one line each, oldest first')]:
             with self.subTest(name=name):
                 out, _, code = start(name, '--help')
                 self.assertEqual(code, 0)
@@ -93,7 +100,11 @@ class TestCommands(WizLibTestCase):
                 # Ignore where argparse wraps the lines
                 out = ' '.join(out.split())
                 self.assertIn(text, out)
-                if name == 'unstow':
+                if name == 'list':
+                    self.assertIn('Read-only: nothing is changed and no AI '
+                                  'model is called', out)
+                    self.assertIn('with ? for its stage', out)
+                elif name == 'unstow':
                     self.assertIn('there is no need to unstow it: '
                                   '`filez4eva review ID` (or `filez4eva '
                                   'review --stowed PATH`) takes it out', out)
@@ -135,7 +146,7 @@ class TestCommands(WizLibTestCase):
                                   'this stage (one of ingest, transcribe, '
                                   'classify, review, stow)', out)
                     self.assertIn('stdin stays the source metadata', out)
-                if name in ['ingest', 'unstow']:
+                if name in ['ingest', 'unstow', 'list']:
                     self.assertNotIn('Order:', out)
                 else:
                     self.assertIn('transcribed first, in one batch', out)
