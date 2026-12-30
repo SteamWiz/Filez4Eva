@@ -232,7 +232,13 @@ def add_forward_args(parser: WizParser, stage: str, manual_ok: bool):
         '--field', '-f', action='append', metavar='NAME=VALUE',
         help="given data: the value of a field for every document in the "
         "run (repeatable)")
-    if manual_ok:
+    if manual_ok and stage == STOW:
+        parser.add_argument(
+            '--manual', action='store_true',
+            help="file without the AI: a document with complete given "
+            "data is ready to stow with no transcript or classify result "
+            "(no API key needed, any file type); nothing is prompted for")
+    elif manual_ok:
         parser.add_argument(
             '--manual', action='store_true',
             help="file without the AI: no transcribe or classify (no API "
@@ -241,12 +247,14 @@ def add_forward_args(parser: WizParser, stage: str, manual_ok: bool):
             "confirm it at the review menu")
 
 
-def forward_help(manual_ok: bool, stdin: bool = True) -> list:
+def forward_help(manual_ok: bool, stdin: bool = True,
+                 stage: str = None) -> list:
     """Paragraphs of `filez4eva COMMAND --help` on the later stages,
     shared by the stage commands and ingest: no terminal, the cabinet,
     given data, --manual (for manual_ok) and progress. Without stdin,
     given data doesn't come from stdin (ingest's stdin is source
-    metadata)."""
+    metadata). stage is the command's own stage: stow's --manual
+    prompts for nothing."""
     record = " and a YAML record on stdin (`cabinet`, and the fields " \
         "under `data`)" if stdin else ""
     flags = "; flags win over stdin" if stdin else ""
@@ -274,7 +282,17 @@ def forward_help(manual_ok: bool, stdin: bool = True) -> list:
         "differs from one already given for a document, or any value "
         "for a document already classified, fails that document "
         "(equal values are fine)."]
-    if manual_ok:
+    if manual_ok and stage == STOW:
+        paragraphs.append(
+            "Manual: with --manual, a document whose given data is "
+            "complete (the cabinet and every field) is ready to stow even "
+            "if it has no transcript or classify result, so no API key is "
+            "needed and any file type will do; it is stowed with the "
+            "given record. Nothing is prompted for: a document without "
+            "complete given data still needs a review, and to type its "
+            "fields in, run filez4eva review --manual ID. A reviewed "
+            "document needs no transcript to be stowed.")
+    elif manual_ok:
         paragraphs.append(
             "Manual: with --manual, nothing is transcribed or "
             "classified, so no API key is needed and any file type "
@@ -504,7 +522,7 @@ class StageCommand(Filez4EvaCommand):
             "no terminal when it needs a review) fails it before it is "
             "touched; `filez4eva unstow ID` takes a document out of storage "
             "instead."]
-        paragraphs.extend(forward_help(cls.manual_ok))
+        paragraphs.extend(forward_help(cls.manual_ok, stage=cls.stage))
         paragraphs.append(
             "Order: every document that needs it is transcribed first, "
             "in one batch (only in a run that starts at transcribe). Then "
