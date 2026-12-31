@@ -17,6 +17,7 @@ from filez4eva.command.unstow_command import UnstowCommand, same_path
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import forget_values, values_path
 
+from test import run
 from test.test_command_review import ANSWERS, AT, RESULT, STAMP, SECOND, \
     write_store
 from test.test_command_stow_stage import REVIEW, StowTestCase
@@ -52,7 +53,7 @@ class UnstowTestCase(StowTestCase):
         with self.patch_stream(''), self.patchout(), \
                 self.patcherr() as err:
             try:
-                out = command.execute()
+                out = run(command)
             finally:
                 err.seek(0)
                 self.err = err.read()

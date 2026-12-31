@@ -22,7 +22,7 @@ from filez4eva.command.transcribe_command import (
     transcribe_file, transcript_body, write_atomically)
 from filez4eva.error import Filez4EvaError
 
-from test import documents, ingest, plain
+from test import documents, ingest, plain, run
 
 
 TRANSCRIBE = 'filez4eva.command.transcribe_command.transcribe'
@@ -375,7 +375,7 @@ class TranscribeTestCase(WizLibTestCase):
         vals.setdefault('through', 'transcribe')
         command = TranscribeCommand(app, documents=documents(path), **vals)
         with self.patchout(), self.patcherr() as e:
-            result = command.execute()
+            result = run(command)
             e.seek(0)
             return result, command, e.read()
 
@@ -853,7 +853,8 @@ class TestTranscribeCommand(TranscribeTestCase):
         source = self.make_document(f'{STAMP}.pdf')
         with patch(TRANSCRIBE) as t:
             out, err, code = self.run_app('--force', source)
-        self.assertEqual(code, 1)
+        # WizLib 5: a usage error exits with status 2
+        self.assertEqual(code, 2)
         self.assertRegex(err, 'unrecognized arguments: .*--force')
         t.assert_not_called()
         self.assertTrue(source.exists())

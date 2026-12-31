@@ -1,9 +1,7 @@
-from argparse import RawDescriptionHelpFormatter
 from inspect import cleandoc
 
 import yaml
 from wizlib.command import WizCommand
-from wizlib.parser import WizParser
 
 
 def stdin_mapping(app) -> dict:
@@ -23,21 +21,26 @@ def stdin_mapping(app) -> dict:
 
 class Filez4EvaCommand(WizCommand):
 
-    # No default command: running filez4eva without one is an error
-    default = None
+    # A command's docstring is its description: the text of `filez4eva
+    # COMMAND --help` before the arguments (WizLib renders it, and gives it
+    # to other programs as the command's description). A command can add
+    # generated paragraphs after it (see more_help).
 
     # One line for the list of commands in `filez4eva --help`
     summary: str = None
 
-    # The text of `filez4eva COMMAND --help`, before the arguments
-    description: str = None
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        doc = vars(cls).get('__doc__')
+        more = cls.more_help() if doc else ''
+        if more:
+            cls.__doc__ = cleandoc(doc) + '\n\n' + more
 
     @classmethod
-    def add_args(cls, parser: WizParser):
-        super().add_args(parser)
-        parser.formatter_class = RawDescriptionHelpFormatter
-        if cls.description:
-            parser.description = cleandoc(cls.description)
+    def more_help(cls) -> str:
+        """Generated paragraphs of `filez4eva COMMAND --help`, after the
+        command's docstring (override); empty for none"""
+        return ''
 
     def stdin_mapping(self) -> dict:
         """Return the YAML mapping piped on stdin; see stdin_mapping"""

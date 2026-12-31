@@ -12,7 +12,6 @@ values, cabinets and transcripts. The stow command itself is tested in
 test_command_stow_stage.py."""
 
 from filez4eva import Filez4EvaApp
-from filez4eva.command.stow_command import StowCommand
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import (
     MAX_SUGGESTIONS, Field, check_pattern, load_store, normalize_value,
@@ -21,7 +20,6 @@ from filez4eva.stow import Cabinet, Stower, remember_values
 
 from wizlib.command import CommandCancellation
 from wizlib.config_handler import ConfigHandler
-from wizlib.parser import WizParser
 from wizlib.test_case import WizLibTestCase
 
 
@@ -53,9 +51,8 @@ def start_stower(config: str, file: str, *args):
     (so nested blocks are flattened as in real use) and the stow command's
     --cabinet, --date and --field options in args; print the
     destination"""
-    parser = WizParser()
-    StowCommand.add_args(parser)
-    vals = parser.parse_args([file, *args])
+    # The stow command's arguments, as the command line parses them
+    vals = Filez4EvaApp.parser.parse_args(['stow', file, *args])
     app = Filez4EvaApp(config=config)
     result = execute(Stower(app, file=vals.documents[0], cabinet=vals.cabinet,
                             date=vals.date, field=vals.field))

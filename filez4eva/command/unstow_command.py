@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 
 import yaml
-from wizlib.parser import WizParser
+from wizlib.inputs import Input
 from wizlib.ui.shell_ui import Emphasis
 
 from filez4eva.atomic import write_atomically
@@ -255,13 +255,7 @@ class StowedDocuments:
 
 
 class UnstowCommand(Filez4EvaCommand):
-    """Put stowed documents back in the intake, reviewed, so they can be
-    reviewed again and stowed again (review ID). A stage command redoes a
-    stowed document in one run instead (see filez4eva.restow)."""
-
-    name = 'unstow'
-    summary = 'put stowed documents back in the intake, to file them again'
-    description = """
+    """
         Undo a stow. Name each document by its ID (the stamp at the start
         of its name in the intake, e.g. 20261025-140307-042; its name, its
         transcript's or its sidecar's, or a path to its archived sidecar,
@@ -292,28 +286,31 @@ class UnstowCommand(Filez4EvaCommand):
         records a --stowed PATH, if a file isn't where the sidecar says it
         was stowed, or if a document's name (or its sidecar or transcript)
         is already taken in the intake, nothing changes for any
-        document."""
+        document.
+    """
+
+    # Put stowed documents back in the intake, reviewed, so they can be
+    # reviewed again and stowed again (review ID). A stage command redoes a
+    # stowed document in one run instead (see filez4eva.restow).
+
+    name = 'unstow'
+    summary = 'put stowed documents back in the intake, to file them again'
 
     # The documents named by ID (any form; see Documents.find)
-    documents: list = None
+    documents: list[str] = Input(
+        positional=True,
+        help="a stowed document: its ID, its name in the intake, its "
+        "transcript's or sidecar's, or a path to its archived sidecar")
 
-    # Paths where a document, or its transcript, was stowed (--stowed)
-    stowed: list = None
+    # Paths where a document, or its transcript, was stowed (--stowed). One
+    # or more after each --stowed, so a shell glob works (see
+    # Filez4EvaApp).
+    stowed: list[str] = Input(
+        help="where a document, or its transcript, was stowed (one or "
+        "more; repeatable)")
 
-    @classmethod
-    def add_args(cls, parser: WizParser):
-        super().add_args(parser)
-        parser.add_argument(
-            'documents', nargs='*', metavar='ID',
-            help="a stowed document: its ID, its name in the intake, its "
-            "transcript's or sidecar's, or a path to its archived sidecar")
-        parser.add_argument(
-            '--stowed', action='extend', nargs='+', metavar='PATH',
-            help="where a document, or its transcript, was stowed (one or "
-            "more; repeatable)")
-
-    def handle_vals(self):
-        super().handle_vals()
+    def prepare(self):
+        super().prepare()
         if not self.documents and not self.stowed:
             raise Filez4EvaError(
                 "unstow needs the documents to unstow: IDs, or --stowed "

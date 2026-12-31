@@ -15,6 +15,16 @@ def plain(text: str) -> str:
     return COLOUR.sub('', text)
 
 
+def run(command):
+    """Run a command as WizLib does (WizApp.perform): prepare(), then, if
+    it needs nothing, execute(). Return what execute() returns; errors are
+    raised as the command raises them."""
+    command.prepare()
+    if command.issues:
+        raise AssertionError(f"The command needs: {command.issues}")
+    return command.execute()
+
+
 def documents(path) -> list:
     """The documents argument of a stage command from a test's path: None
     for none, a list of each as text for a list, else a list of one"""

@@ -22,7 +22,7 @@ from filez4eva.error import Filez4EvaError
 from filez4eva.fields import load_store, values_path
 from filez4eva.stow import Cabinet
 from test import (documents, ingest, ingest_dir, new_documents, plain,
-                  stage_command)
+                  run, stage_command)
 
 
 EXTRACT = 'filez4eva.command.classify_command.extract'
@@ -173,7 +173,7 @@ class ClassifyTestCase(WizLibTestCase):
                 patch.object(app.ui, 'get_text', side_effect=ask), \
                 self.patchout(), self.patcherr() as err:
             try:
-                out = command.execute()
+                out = run(command)
             finally:
                 err.seek(0)
                 self.err = err.read()
@@ -368,7 +368,7 @@ class TestClassifyPrerequisites(ClassifyTestCase):
             app.config = ConfigHandler.fake(**self.config())
             with self.patchout(), self.patcherr() as err:
                 try:
-                    ClassifyCommand(app).execute()
+                    run(ClassifyCommand(app))
                 finally:
                     err.seek(0)
                     self.assertIn("names transcript '.alt.md'", err.read())
@@ -385,8 +385,8 @@ class TestClassifyPrerequisites(ClassifyTestCase):
                 patch(TRANSCRIBE, side_effect=APIError('nope')), \
                 self.patchout(), self.patcherr() as err, \
                 self.assertRaisesRegex(Filez4EvaError, '1 of 1 file'):
-            TranscribeCommand(app, documents=[STAMP],
-                              through='classify').execute()
+            run(TranscribeCommand(app, documents=[STAMP],
+                                  through='classify'))
         e.assert_not_called()
         err.seek(0)
         document = self.intake / f'{STAMP}.pdf'
@@ -414,7 +414,7 @@ class TestClassifyPrerequisites(ClassifyTestCase):
             app.config = ConfigHandler.fake(**self.config())
             with self.patchout(), self.patcherr() as err:
                 try:
-                    ClassifyCommand(app).execute()
+                    run(ClassifyCommand(app))
                 finally:
                     err.seek(0)
                     self.assertIn('Could not read transcript', err.read())
@@ -675,7 +675,8 @@ class TestClassifyAlreadyDone(ClassifyTestCase):
         source = self.make('a.pdf')
         out, err, code, e = self.run_app(self.config_text(), '--force',
                                          source)
-        self.assertEqual(code, 1)
+        # WizLib 5: a usage error exits with status 2
+        self.assertEqual(code, 2)
         self.assertRegex(err, 'unrecognized arguments: .*--force')
         e.assert_not_called()
         self.assertTrue(source.exists())
@@ -736,7 +737,7 @@ class TestClassifyFailures(ClassifyTestCase):
             app = Filez4EvaApp()
             app.config = ConfigHandler.fake(**self.config())
             with self.patchout(), self.patcherr():
-                ClassifyCommand(app).execute()
+                run(ClassifyCommand(app))
         e.assert_not_called()
         self.assertEqual(sidecar.read_text(), '- a list')
 
@@ -833,7 +834,7 @@ class TestClassifyCabinets(ClassifyTestCase):
                                        'accounts, memories'):
             app = Filez4EvaApp()
             app.config = ConfigHandler.fake(**self.two_cabinets())
-            ClassifyCommand(app, path=str(source), cabinet='nope').execute()
+            run(ClassifyCommand(app, path=str(source), cabinet='nope'))
         t.assert_not_called()
         e.assert_not_called()
         self.assertTrue(source.exists())
@@ -964,7 +965,7 @@ class TestClassifyCabinets(ClassifyTestCase):
         with patch(EXTRACT) as e, self.patchout(), \
                 self.patcherr() as err, \
                 self.assertRaisesRegex(Filez4EvaError, '1 of 1 file'):
-            ClassifyCommand(app).execute()
+            run(ClassifyCommand(app))
         e.assert_not_called()
         err.seek(0)
         self.assertIn(f'Unknown cabinet gone for {document.name}; known: '
@@ -977,7 +978,7 @@ class TestClassifyCabinets(ClassifyTestCase):
         with self.assertRaisesRegex(Filez4EvaError,
                                     f'No cabinet given for {document.name}'):
             command = ClassifyCommand(app)
-            command.handle_vals()
+            command.check_settings()
             command.act(document)
 
     def test_conflicting_cabinet_fails_that_document_only(self):
@@ -992,8 +993,8 @@ class TestClassifyCabinets(ClassifyTestCase):
                 self.patchout() as o, self.patcherr() as err, \
                 self.assertRaisesRegex(Filez4EvaError,
                                        '1 of 2 files failed'):
-            ClassifyCommand(app, cabinet='memories',
-                            through='classify').execute()
+            run(ClassifyCommand(app, cabinet='memories',
+                                through='classify'))
         e.assert_called_once()
         err.seek(0)
         self.assertIn(f'Failed to classify {first}: Cabinet memories given, '
@@ -1437,7 +1438,7 @@ class TestClassifyTextDocuments(ClassifyTestCase):
             app.config = ConfigHandler.fake(**self.config())
             with self.patchout(), self.patcherr() as err:
                 try:
-                    ClassifyCommand(app).execute()
+                    run(ClassifyCommand(app))
                 finally:
                     err.seek(0)
                     self.assertIn('is empty', err.read())
@@ -1452,7 +1453,7 @@ class TestClassifyTextDocuments(ClassifyTestCase):
             app.config = ConfigHandler.fake(**self.config())
             with self.patchout(), self.patcherr() as err:
                 try:
-                    ClassifyCommand(app).execute()
+                    run(ClassifyCommand(app))
                 finally:
                     err.seek(0)
                     self.assertIn('Could not read document', err.read())

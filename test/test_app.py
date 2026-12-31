@@ -1,12 +1,15 @@
 """The command set: the five stage commands, unstow and list, no default
-command, and no stow-file, scan-dir or process"""
+command (protocol mode instead), and no stow-file, scan-dir or process"""
 
 from io import StringIO
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from wizlib.inputs import inputs
 from wizlib.test_case import WizLibTestCase
 
 from filez4eva import Filez4EvaApp
+from filez4eva.forward import STAGES
 
 
 def start(*args):
@@ -29,27 +32,37 @@ class TestCommands(WizLibTestCase):
                                  'review', 'stow', 'unstow', 'list'})
 
     def test_no_default_command(self):
-        self.assertIsNone(Filez4EvaApp.base.default)
+        # WizLib 5 has no default command
+        self.assertNotIn('default', vars(Filez4EvaApp.base))
 
     def test_removed_commands_are_unknown(self):
-        # The same error as for any name that was never a command
+        # The same error as for any name that was never a command: a usage
+        # error, exit status 2 (WizLib 5)
         _, expected, code = start('no-such-command', 'x')
-        self.assertEqual(code, 1)
-        self.assertIn('unrecognized arguments: no-such-command x', expected)
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice: 'no-such-command'", expected)
         for name in ['stow-file', 'scan-dir', 'process']:
             with self.subTest(name=name):
                 out, err, code = start(name, 'x')
                 self.assertEqual(out, '')
-                self.assertEqual(code, 1)
+                self.assertEqual(code, 2)
                 self.assertEqual(
                     err, expected.replace('no-such-command', name))
 
-    def test_no_command_is_an_error(self):
-        # WizLib's handling of a missing command when there is no default
-        out, err, code = start()
-        self.assertEqual(out, '')
-        self.assertEqual(code, 1)
-        self.assertIn('Unknown command None', err)
+    def test_no_command_starts_protocol_mode(self):
+        # WizLib 5: with no command, the app reads protocol requests on
+        # stdin instead of running a command
+        with patch('wizlib.protocol.main', return_value=0) as main:
+            out, err, code = start()
+        main.assert_called_once()
+        self.assertEqual((out, err, code), ('', '', 0))
+
+    def test_run_without_a_command(self):
+        # WizLib 5: run() with no command prints the usage, status 2
+        app = Filez4EvaApp()
+        with patch('sys.stderr', err := StringIO()):
+            self.assertEqual(app.run(command=None), 2)
+        self.assertIn('a command is required', err.getvalue())
 
     def test_help_lists_the_commands(self):
         out, _, code = start('--help')
@@ -213,15 +226,18 @@ class TestCommands(WizLibTestCase):
         for name in ['transcribe', 'classify', 'review', 'stow']:
             with self.subTest(name=name):
                 out, err, code = start(name, '--ingested', 'x')
-                self.assertEqual(code, 1)
-                self.assertIn('unrecognized arguments', err)
-                self.assertIn('--ingested x', err)
+                # WizLib 5: a usage error exits with status 2
+                self.assertEqual(code, 2)
+                self.assertIn('unrecognized arguments: --ingested', err)
 
     def test_ingest_needs_a_path(self):
+        # WizLib 5: the path is a required input, asked for at a terminal;
+        # without one, the command says what it needs and exits with
+        # status 2, before anything runs
         out, err, code = start('ingest')
         self.assertEqual(out, '')
-        self.assertEqual(code, 1)
-        self.assertIn('ingest needs a path', err)
+        self.assertEqual(code, 2)
+        self.assertEqual(err, 'missing path: File or directory to ingest\n')
 
     def test_help_on_text_documents(self):
         expected = {
@@ -237,3 +253,116 @@ class TestCommands(WizLibTestCase):
         out, _, _ = start('classify', '--help')
         self.assertIn('Only the first 100,000 characters',
                       ' '.join(out.split()))
+
+
+class TestDeclaredInputs(WizLibTestCase):
+    """The command line rendered from the declared inputs (WizLib 5) parses
+    as Filez4Eva 7.x's did"""
+
+    def parse(self, *args) -> dict:
+        Filez4EvaApp.initialize()
+        return vars(Filez4EvaApp.parser.parse_args(args))
+
+    def test_stowed_takes_several_paths(self):
+        # One or more after each --stowed, so a shell glob works
+        for name in ['transcribe', 'classify', 'review', 'stow', 'unstow']:
+            with self.subTest(name=name):
+                vals = self.parse(name, 'ID', '--stowed', 'a', 'b',
+                                  '--stowed', 'c')
+                self.assertEqual(vals['stowed'], ['a', 'b', 'c'])
+                self.assertEqual(vals['documents'], ['ID'])
+
+    def test_stage_command_options(self):
+        vals = self.parse('review', '--through', 'stow', '-c', 'accounts',
+                          '-d', '20261025', '-f', 'a=1', '--field', 'b=2',
+                          '--manual', 'X', 'Y')
+        self.assertEqual(
+            {key: vals[key] for key in ['through', 'cabinet', 'date',
+                                        'field', 'manual', 'documents']},
+            {'through': 'stow', 'cabinet': 'accounts', 'date': '20261025',
+             'field': ['a=1', 'b=2'], 'manual': True,
+             'documents': ['X', 'Y']})
+
+    def test_ingest_options(self):
+        vals = self.parse('ingest', '-m', 'a=1', '--meta', 'b=2',
+                          '--through', 'ingest', 'scans')
+        self.assertEqual(vals['meta'], ['a=1', 'b=2'])
+        self.assertEqual(vals['path'], 'scans')
+
+    def test_manual_only_where_offered(self):
+        for name, manual in [('ingest', True), ('transcribe', False),
+                             ('classify', False), ('review', True),
+                             ('stow', True)]:
+            with self.subTest(name=name):
+                command = Filez4EvaApp.base.family_member('name', name)
+                self.assertEqual('manual' in inputs(command), manual)
+
+    def test_metavars(self):
+        out, _, _ = start('review', '--help')
+        self.assertTrue(out.startswith(
+            'usage: filez4eva review [--help] [--through STAGE] '
+            '[--cabinet NAME]'))
+        self.assertIn('[--stowed PATH [PATH ...]]', out)
+        self.assertIn('[ID ...]', out)
+        out, _, _ = start('ingest', '--help')
+        self.assertIn('[--meta KEY=VALUE]', out)
+
+    def test_command_help_keeps_its_paragraphs(self):
+        out, _, _ = start('classify', '--help')
+        self.assertIn('\n\nThe model never picks the cabinet (see Cabinet '
+                      'below). With\n', out)
+
+
+def describe() -> dict:
+    return {'jsonrpc': '2.0', 'id': 1, 'method': 'describe'}
+
+
+def request(command, inputs=None) -> dict:
+    return {'jsonrpc': '2.0', 'id': 2, 'method': 'run',
+            'params': {'command': command, 'inputs': inputs or {}}}
+
+
+class TestProtocol(WizLibTestCase):
+    """What WizLib 5's protocol mode gives for free"""
+
+    def test_describe(self):
+        [response] = self.protocol(Filez4EvaApp, describe())
+        result = response['result']
+        self.assertEqual(result['app']['name'], 'filez4eva')
+        commands = {c['name']: c for c in result['commands']}
+        self.assertEqual(set(commands), set(Filez4EvaApp.commands))
+        # The commands that may prompt in the middle of a run are left to
+        # people at a terminal
+        for name in Filez4EvaApp.stages:
+            with self.subTest(name=name):
+                self.assertTrue(commands[name]['interactive'])
+        for name in ['unstow', 'list']:
+            with self.subTest(name=name):
+                self.assertFalse(commands[name]['interactive'])
+        self.assertEqual(commands['ingest']['inputs']['required'], ['path'])
+        self.assertTrue(commands['list']['description'].startswith(
+            'List the documents in the intake'))
+        stow = commands['stow']['inputs']['properties']
+        self.assertEqual(stow['through']['enum'], list(STAGES))
+        self.assertEqual(stow['stowed']['type'], 'array')
+
+    def test_stage_commands_are_refused(self):
+        responses = self.protocol(Filez4EvaApp, request('stow'))
+        self.assertEqual(responses[0]['error']['code'], -32004)
+
+    def test_list(self):
+        with TemporaryDirectory() as intake:
+            [response] = self.protocol(
+                Filez4EvaApp, request('list'),
+                options={'config': {'filez4eva': {'intake': intake}}})
+        result = response['result']
+        self.assertEqual(result['outcome'], 'ok')
+        self.assertEqual(result['status'], 'Intake is empty')
+
+    def test_unstow_needs_documents(self):
+        with TemporaryDirectory() as intake:
+            [response] = self.protocol(
+                Filez4EvaApp, request('unstow'),
+                options={'config': {'filez4eva': {'intake': intake}}})
+        self.assertIn('unstow needs the documents to unstow',
+                      response['error']['message'])

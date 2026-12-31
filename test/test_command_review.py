@@ -16,7 +16,7 @@ from filez4eva.command.review_command import ReviewCommand
 from filez4eva.command.transcribe_command import format_transcript
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import values_path
-from test import documents, ingest, new_documents, stage_command
+from test import documents, ingest, new_documents, run, stage_command
 
 
 EXTRACT = 'filez4eva.command.classify_command.extract'
@@ -164,7 +164,7 @@ class ReviewTestCase(WizLibTestCase):
                              side_effect=lambda *a: next(answers)) as gt, \
                 self.patchout(), self.patcherr() as err:
             try:
-                out = command.execute()
+                out = run(command)
             finally:
                 err.seek(0)
                 self.err = err.read()
@@ -497,8 +497,9 @@ class TestReviewOnlyIsGone(ReviewTestCase):
                 _, expected, _ = start(name, '--no-such-option')
                 out, err, code = start(name, '--only')
                 self.assertEqual(out, '')
-                self.assertEqual(code, 1)
-                self.assertIn(f'unrecognized arguments: {name} --only', err)
+                # WizLib 5: a usage error exits with status 2
+                self.assertEqual(code, 2)
+                self.assertIn('unrecognized arguments: --only', err)
                 self.assertEqual(err, expected.replace('--no-such-option',
                                                        '--only'))
 
@@ -1587,8 +1588,9 @@ class TestReviewAgain(ReviewTestCase):
         from test.test_app import start
         _, expected, _ = start('review', '--no-such-option', STAMP)
         _, err, code = start('review', '--again', STAMP)
-        self.assertEqual(code, 1)
-        self.assertIn('unrecognized arguments: review --again', err)
+        # WizLib 5: a usage error exits with status 2
+        self.assertEqual(code, 2)
+        self.assertIn('unrecognized arguments: --again', err)
         self.assertEqual(err, expected.replace('--no-such-option',
                                                '--again'))
 

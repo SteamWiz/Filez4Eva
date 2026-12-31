@@ -14,7 +14,7 @@ from filez4eva.command.transcribe_command import TranscribeCommand
 from filez4eva.error import Filez4EvaError
 from filez4eva.progress import (
     CLEAR, INTERVAL, Spinner, ai_progress, is_terminal)
-from test import plain
+from test import plain, run
 from test.test_command_review import (
     EXTRACT, RESULT, STAMP, TRANSCRIBE, ReviewTestCase)
 
@@ -131,7 +131,7 @@ class TestAIProgress(ReviewTestCase):
                     patch('filez4eva.progress.INTERVAL', NEVER), \
                     patch('sys.stdout', out), patch('sys.stderr', err), \
                     self.patch_stream(''):
-                command.execute()
+                run(command)
         finally:
             self.err = plain(err.getvalue())
         return out.getvalue()

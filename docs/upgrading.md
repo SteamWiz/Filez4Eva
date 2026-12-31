@@ -34,6 +34,17 @@ classifies, and `stow` never transcribes, classifies or reviews. See
   count at the end says `1 of 3 files failed`.
 - `ingest` is unchanged: it takes a new file through every stage.
 
+**Filez4Eva now runs on WizLib 5** (and Kwark 5). The commands, their options and the review menu work as before; a few things around them change:
+
+| Instead of | Now |
+|------------|-----|
+| `filez4eva` with no command: an error (`Unknown command None`, exit status 1) | Name the command. `filez4eva` with no command (or only `--config`, `--stream` or `--ui`) runs none: it reads requests from other programs on stdin until stdin ends (see [The app protocol](commands.md#the-app-protocol)) |
+| A mistyped command, an unknown option or arguments left over: exit status 1 | One line on stderr, e.g. `filez4eva: error: unrecognized arguments: --again`, exit status 2, and nothing runs |
+| `filez4eva ingest` with no path: an error (`ingest needs a path`, exit status 1) | At a terminal, `ingest` asks for it (`File or directory to ingest:`); with no terminal, `missing path: File or directory to ingest` on stderr, exit status 2 |
+
+- Scripts that check for exit status 1 after a usage error should check for a non-zero status (2) instead. Errors while a command runs (a bad setting, a document that fails) still exit with status 1.
+- `--stowed PATH ...` still takes one or more paths, so a shell glob works; `--stowed A --stowed B` works too.
+
 ## Upgrading from version 6
 
 **Every stage command now runs forward, through stow.** `ingest`,

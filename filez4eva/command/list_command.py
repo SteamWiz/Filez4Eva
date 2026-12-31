@@ -197,12 +197,7 @@ def format_lines(entries: list, width: int) -> list:
 
 
 class ListCommand(Filez4EvaCommand):
-    """Show the documents in the intake (ingested, not yet stowed), one
-    line each, without changing anything"""
-
-    name = 'list'
-    summary = 'show the documents in the intake and how far each got'
-    description = """
+    """
         List the documents in the intake (ingested but not yet stowed), one
         line each, oldest first (in ID order): the document's ID, its file
         type (the extension of the original file, e.g. pdf), its cabinet
@@ -215,7 +210,14 @@ class ListCommand(Filez4EvaCommand):
         listed too, with ? for its stage. Stowed documents are not listed.
         An empty intake prints `Intake is empty`. Read-only: nothing is
         changed and no AI model is called. It fails only if the intake
-        itself can't be read."""
+        itself can't be read.
+    """
+
+    # Show the documents in the intake (ingested, not yet stowed), one
+    # line each, without changing anything
+
+    name = 'list'
+    summary = 'show the documents in the intake and how far each got'
 
     @Filez4EvaCommand.wrap
     def execute(self):

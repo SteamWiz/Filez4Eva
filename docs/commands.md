@@ -1,7 +1,6 @@
 # Command Line Options
 
-`filez4eva --help` lists the commands, and `filez4eva COMMAND --help`
-describes a command and its options.
+`filez4eva --help` lists the commands, and `filez4eva COMMAND --help` describes a command and its options. Always name the command: `filez4eva` with no command doesn't run one (it starts the [app protocol](#the-app-protocol) for other programs). A mistyped command, an unknown option, or arguments left over are a usage error: one line on stderr, exit status 2, and nothing runs.
 
 Global options (before the command):
 - `--config, -c CONFIG`: Path to the configuration file (see
@@ -19,7 +18,7 @@ names the stage that failed, e.g. `Failed to stow ...` or
 
 ingest command:
 - `--meta, -m KEY=VALUE`: Record source metadata (repeatable)
-- `path`: Path to the file, or directory of files, to ingest
+- `path`: Path to the file, or directory of files, to ingest. If it's missing, `ingest` asks for it (`File or directory to ingest:`) at a terminal; without one, it says `missing path: File or directory to ingest` on stderr and exits with status 2, before anything moves.
 - the later stages' options below: `--through`, `--cabinet`, `--date`,
   `--field` and `--manual`, e.g.
   `filez4eva ingest --manual -c accounts ~/Desktop/bill.pdf`. Stdin stays
@@ -114,3 +113,7 @@ not yet stowed), oldest first, with its ID, file type, cabinet (`-` if
 none), the last stage it completed (`?` if its sidecar is missing or
 can't be read) and, once transcribed, its heading, e.g.
 `20261025-140307-042  pdf  accounts  classify  Invoice 1234`
+
+## The app protocol
+
+Started with no command (`filez4eva`, or with just the global options, e.g. `filez4eva --config ~/filez4eva.yml`), Filez4Eva reads requests from other programs on stdin instead, in [WizLib's app protocol](https://wizlib.steamwiz.io/protocol.html) (JSON-RPC, one request per line), until stdin ends. `describe` lists the commands and their options. The stage commands and `ingest` can prompt in the middle of a run (for a document's cabinet, and at review), so they are marked `interactive` and only run on the command line; `list` and `unstow` can be run this way too.

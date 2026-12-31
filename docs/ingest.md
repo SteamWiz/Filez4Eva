@@ -15,6 +15,8 @@ To just move a file into the intake, stop after ingest:
 filez4eva ingest --through ingest ~/Desktop/Report.DOCX.pdf
 ```
 
+The path is required. Without one, `ingest` asks for it at a terminal (`File or directory to ingest:`); in a script, with no terminal, it says `missing path: File or directory to ingest` on stderr and exits with status 2, and nothing moves.
+
 The file is moved into the [intake directory](configuration.md#intake) and renamed after the
 current local time as `YYYYMMDD-HHMMSS-mmm` (`mmm` is milliseconds), followed
 by its original extensions in lower case, with `Ingesting FILE` before it on

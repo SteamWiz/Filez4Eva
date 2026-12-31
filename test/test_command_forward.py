@@ -20,7 +20,7 @@ from filez4eva.command.transcribe_command import (
     TranscribeCommand, format_transcript)
 from filez4eva.error import Filez4EvaError
 from filez4eva.stage import terminal
-from test import plain
+from test import plain, run
 from test.test_app import start
 from test.test_command_review import (
     ANSWERS, AT, DATA, EXTRACT, SECOND, STAMP, TERMINAL, TRANSCRIBE,
@@ -81,7 +81,7 @@ class ForwardTestCase(StowTestCase):
                              side_effect=lambda *a: next(answers)) as gt, \
                 self.patchout(), self.patcherr() as err:
             try:
-                out = command.execute()
+                out = run(command)
             finally:
                 err.seek(0)
                 self.err = err.read()
@@ -408,7 +408,6 @@ class TestStageCommandsForward(ForwardTestCase):
                 (StowCommand, [reviewed])]:
             with self.subTest(command=command_class.name):
                 command = command_class(app)
-                command.handle_vals()
                 command.prepare()
                 command.by_hand = set()
                 todo, _ = command.select(self.intake)
@@ -824,7 +823,8 @@ class TestThrough(ForwardTestCase):
         self.assertIn('--through classify comes before review; use one '
                       'of: review, stow', err)
         _, err, code = start('stow', '--through', 'nope')
-        self.assertEqual(code, 1)
+        # WizLib 5: a usage error exits with status 2
+        self.assertEqual(code, 2)
         self.assertIn('nope', err)
 
 
@@ -928,9 +928,9 @@ class TestRemovedOptions(ForwardTestCase):
                              ('ingest', '--only')]:
             with self.subTest(name=name, option=option):
                 _, err, code = start(name, option, STAMP)
-                self.assertEqual(code, 1)
-                self.assertIn(f'unrecognized arguments: {name} {option}',
-                              err)
+                # WizLib 5: a usage error exits with status 2
+                self.assertEqual(code, 2)
+                self.assertIn(f'unrecognized arguments: {option}', err)
 
 
 class TestDoneTranscriptCache(ForwardTestCase):
@@ -955,7 +955,7 @@ class TestHelpers(ForwardTestCase):
         app = Filez4EvaApp()
         app.config = ConfigHandler.fake(**self.memories_cabinets())
         command = ClassifyCommand(app)
-        command.handle_vals()
+        command.check_settings()
         self.assertEqual(command.known_cabinet(
             {'given': {'cabinet': 'accounts'}}), 'accounts')
         self.assertIsNone(command.known_cabinet({}))
