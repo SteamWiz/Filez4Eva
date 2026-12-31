@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v8.0.0 (2026-12-31)
+
+### Bug Fixes
+
+- Stage commands run forward only, never earlier stages
+  ([#132](https://github.com/SteamWiz/Filez4Eva/pull/132),
+  [`3cb6472`](https://github.com/SteamWiz/Filez4Eva/commit/3cb6472e0886550a05a9a1c4c25b696bce14fc88))
+
+### Documentation
+
+- Drop leftover claims that earlier stages run, fix stow --manual help
+  ([#132](https://github.com/SteamWiz/Filez4Eva/pull/132),
+  [`3cb6472`](https://github.com/SteamWiz/Filez4Eva/commit/3cb6472e0886550a05a9a1c4c25b696bce14fc88))
+
+### Features
+
+- Add `filez4eva list` to show the documents in the intake and how far each got (#127)
+  ([#128](https://github.com/SteamWiz/Filez4Eva/pull/128),
+  [`04dd6a5`](https://github.com/SteamWiz/Filez4Eva/commit/04dd6a5ce230ba09fcc26a14f92c2da1b0a06e1e))
+
+- Move to WizLib 5.0 and Kwark 5.0 (#129) ([#133](https://github.com/SteamWiz/Filez4Eva/pull/133),
+  [`8a06d6c`](https://github.com/SteamWiz/Filez4Eva/commit/8a06d6c8382fb91ec95d8a5d37772004c287dc01))
+
+
 ## v7.0.0 (2026-12-30)
 
 ### Bug Fixes
