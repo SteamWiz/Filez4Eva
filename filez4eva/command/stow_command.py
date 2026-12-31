@@ -7,7 +7,9 @@ from filez4eva.command import ingest_command
 from filez4eva.command.ingest_command import archived_sidecar, sidecar_path
 from filez4eva.command.transcribe_command import is_raw
 from filez4eva.error import Filez4EvaError
-from filez4eva.stage import StageCommand, load_sidecar, record_result
+from filez4eva.forward import manual_input, through_input
+from filez4eva.stage import (
+    StageCommand, documents_input, load_sidecar, record_result)
 from filez4eva.stow import Stower
 
 
@@ -40,22 +42,7 @@ def text(value):
 
 
 class StowCommand(StageCommand):
-    """Stow the documents in the intake that are ready to stow (reviewed,
-    or with complete given data), or the ones named by ID, into their
-    cabinets, never running an earlier stage. The file and its transcript
-    move to the cabinet chosen at review, results.stow is recorded, and
-    X.yml moves to <intake>/archive/. In other commands' runs, each
-    document is stowed as soon as it is confirmed.
-
-    Given data (--cabinet, --date, --field NAME=VALUE, or a record on
-    stdin) applies to every document in the run, as for classify and
-    review; with the cabinet and every field given, the record is saved as
-    results.review (with `input: true`) without the model or the menu (see
-    StageCommand.give), and the document is stowed with it."""
-
-    name = 'stow'
-    summary = 'move confirmed documents into their cabinets'
-    description = """
+    """
         Move each reviewed document, with its transcript (a text document
         has none: it is its own transcript), into its cabinet, named by the
         cabinet's pattern, then record results.stow and move its X.yml
@@ -85,11 +72,32 @@ class StowCommand(StageCommand):
         fields in at prompts, use `filez4eva review --manual ID` (see
         Manual below). A reviewed document needs no transcript to be
         stowed. A document of a type transcribe can't handle (e.g. .docx)
-        is treated the same way without --manual."""
+        is treated the same way without --manual.
+    """
+
+    # Stow the documents in the intake that are ready to stow (reviewed,
+    # or with complete given data), or the ones named by ID, into their
+    # cabinets, never running an earlier stage. The file and its transcript
+    # move to the cabinet chosen at review, results.stow is recorded, and
+    # X.yml moves to <intake>/archive/. In other commands' runs, each
+    # document is stowed as soon as it is confirmed.
+    #
+    # Given data (--cabinet, --date, --field NAME=VALUE, or a record on
+    # stdin) applies to every document in the run, as for classify and
+    # review; with the cabinet and every field given, the record is saved as
+    # results.review (with `input: true`) without the model or the menu (see
+    # StageCommand.give), and the document is stowed with it.
+
+    name = 'stow'
+    summary = 'move confirmed documents into their cabinets'
     stage = 'stow'
     done = 'Stowed'
     doing = 'Stowing'
     manual_ok = True
+
+    through: str = through_input('stow')
+    manual: bool = manual_input('stow')
+    documents: list[str] = documents_input('stow')
 
     def stower(self, path: Path, review: dict, raw: bool = False) -> Stower:
         """A Stower for the document, with the reviewed cabinet, date and

@@ -4,13 +4,15 @@ from pathlib import Path
 
 import yaml
 from kwark.ai import KwarkAIError, TRANSCRIBE_DISCLAIMER, transcribe
+from wizlib.inputs import NO_INPUT
 
 from filez4eva.atomic import write_atomically
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
 from filez4eva.error import Filez4EvaError
 from filez4eva.progress import ai_progress
-from filez4eva.stage import StageCommand, record_result
+from filez4eva.forward import through_input
+from filez4eva.stage import StageCommand, documents_input, record_result
 
 
 # Model used when `filez4eva: transcribe: model:` is not configured
@@ -304,17 +306,7 @@ def transcribe_file(path: Path, model: str, api_key=None,
 
 
 class TranscribeCommand(StageCommand):
-    """Transcribe the documents in the intake, or the ones named by ID, to
-    Markdown with Claude, then take them on through classify, review and
-    stow (see StageCommand.run). Writes X.md next to each document X in the
-    intake and records results.transcribe in X.yml. A text document is its
-    own transcript: no model call and no X.md, just results.transcribe with
-    `raw: true`. ingest's run after it ingests is a TranscribeCommand too
-    (see IngestCommand)."""
-
-    name = 'transcribe'
-    summary = 'transcribe documents to Markdown (X.md) with an AI model'
-    description = """
+    """
         Transcribe documents to Markdown with an AI model, writing X.md next
         to each document X in the intake and recording results.transcribe
         in its X.yml sidecar, then classify, review and stow them (see
@@ -329,11 +321,27 @@ class TranscribeCommand(StageCommand):
         results.transcribe records `raw: true`, later stages read the file
         itself, and its path is printed. Any other file fails as an
         unsupported file type, unless the run goes on to review, where it
-        is filed by hand (see Manual in `filez4eva review --help`)."""
+        is filed by hand (see Manual in `filez4eva review --help`).
+    """
+
+    # Transcribe the documents in the intake, or the ones named by ID, to
+    # Markdown with Claude, then take them on through classify, review and
+    # stow (see StageCommand.run). Writes X.md next to each document X in the
+    # intake and records results.transcribe in X.yml. A text document is its
+    # own transcript: no model call and no X.md, just results.transcribe with
+    # `raw: true`. ingest's run after it ingests is a TranscribeCommand too
+    # (see IngestCommand).
+
+    name = 'transcribe'
+    summary = 'transcribe documents to Markdown (X.md) with an AI model'
     stage = 'transcribe'
     done = 'Transcribed'
     doing = 'Transcribing'
     outcomes = (TEXT_DONE,)
+
+    through: str = through_input('transcribe')
+    manual = NO_INPUT
+    documents: list[str] = documents_input('transcribe')
 
     @property
     def model(self) -> str:

@@ -4,6 +4,7 @@ import re
 
 import yaml
 from kwark.ai import KwarkAIError, extract
+from wizlib.inputs import NO_INPUT
 
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.command import ingest_command
@@ -11,10 +12,11 @@ from filez4eva.command.transcribe_command import (
     is_raw, recorded_transcript, transcript_body)
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import check_value, load_store, suggestions
+from filez4eva.forward import through_input
 from filez4eva.progress import ai_progress
 from filez4eva.stage import (
-    CLASSIFY_DOING, StageCommand, given_values, load_sidecar, record_result,
-    saved_cabinet)
+    CLASSIFY_DOING, StageCommand, documents_input, given_values,
+    load_sidecar, record_result, saved_cabinet)
 from filez4eva.stow import Cabinet, valid_date
 
 
@@ -358,19 +360,7 @@ def document_text(transcript: str, ingest: dict, raw: bool = False) -> str:
 
 
 class ClassifyCommand(StageCommand):
-    """Classify the documents in the intake that are transcribed, or the
-    ones named by ID, with Claude (never transcribing anything), then take
-    them on through review and stow (see StageCommand.run). Each
-    document's cabinet, and any given field values, are saved first as
-    results.given (see StageCommand.give); the model never picks the
-    cabinet and is asked only for the fields not given. Records
-    results.classify (doctype, summary and field values for that cabinet)
-    in each document's X.yml. With the cabinet and every field given, the
-    record is saved as results.review instead, with no model call."""
-
-    name = 'classify'
-    summary = 'have an AI model propose field values for each cabinet'
-    description = f"""
+    __doc__ = f"""
         Have an AI model propose a doctype, a summary and a value for each
         of the cabinet's fields for each document, and record them as
         results.classify in its X.yml sidecar, then review and stow it
@@ -398,13 +388,31 @@ class ClassifyCommand(StageCommand):
 
         Unattended: `filez4eva classify --through classify -c NAME`
         classifies the intake and stops; `filez4eva review` then reviews
-        and stows it."""
+        and stows it.
+    """
+
+    # Classify the documents in the intake that are transcribed, or the
+    # ones named by ID, with Claude (never transcribing anything), then take
+    # them on through review and stow (see StageCommand.run). Each
+    # document's cabinet, and any given field values, are saved first as
+    # results.given (see StageCommand.give); the model never picks the
+    # cabinet and is asked only for the fields not given. Records
+    # results.classify (doctype, summary and field values for that cabinet)
+    # in each document's X.yml. With the cabinet and every field given, the
+    # record is saved as results.review instead, with no model call.
+
+    name = 'classify'
+    summary = 'have an AI model propose field values for each cabinet'
     stage = 'classify'
     done = 'Classified'
     doing = CLASSIFY_DOING
 
-    def handle_vals(self):
-        super().handle_vals()
+    through: str = through_input('classify')
+    manual = NO_INPUT
+    documents: list[str] = documents_input('classify')
+
+    def check_settings(self):
+        super().check_settings()
         # Check the doctypes too before any file is touched (the cabinets
         # and --cabinet are checked by StageCommand)
         self.doctypes = load_doctypes(self.app.config)

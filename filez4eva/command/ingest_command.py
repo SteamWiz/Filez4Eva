@@ -12,12 +12,15 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - no fcntl on Windows
     fcntl = None
-from wizlib.parser import WizParser
+from wizlib.inputs import Input
 from wizlib.ui.shell_ui import Emphasis
 
 from filez4eva.atomic import write_atomically
 from filez4eva.command import Filez4EvaCommand
 from filez4eva.error import Filez4EvaError
+from filez4eva.forward import (
+    HELP_WIDTH, cabinet_input, date_input, field_input, forward_help,
+    manual_input, through_input)
 from filez4eva.paths import absolute_path
 
 
@@ -316,75 +319,71 @@ def files(count: int) -> str:
 
 
 class IngestCommand(Filez4EvaCommand):
-    """Move a file, or the files in a directory, into the intake under a
-    time-stamped name, with an X.yml sidecar, then take the new documents
-    on through transcribe, classify, review and stow (or --through STAGE),
-    as `filez4eva transcribe` would with their IDs (see runner)"""
+    """
+    Move a file, or the non-hidden files at the top level of a
+    directory, into the intake under a time-stamped name, and write an
+    X.yml sidecar next to each one recording when it was ingested, its
+    original name, its creation time (where the OS provides one) and
+    modified time, and any source metadata (--meta flags and a YAML
+    mapping on stdin). An Ingesting FILE line goes to stderr before
+    each file is moved. The intake is set with the `intake:`
+    configuration key (default ~/.filez4eva/intake).
+
+    Everything forward: the new documents are then transcribed in one
+    batch, and taken one at a time through classify, review and stow,
+    as `filez4eva transcribe ID ...` would, and each destination is
+    printed. --through STAGE stops each document after STAGE:
+    `filez4eva ingest --through ingest PATH` just ingests (printing
+    each new path), and `filez4eva ingest --through classify -c NAME
+    ~/Scans` is the unattended batch, ready for `filez4eva review`.
+    The later stages' options apply as for the stage commands, e.g.
+    `filez4eva ingest --manual -c accounts ~/Desktop/bill.pdf`, except
+    that stdin stays the source metadata: a given-data record on stdin
+    works only on the stage commands, after ingest.
+    """
+
+    # Moves a file, or the files in a directory, into the intake under a
+    # time-stamped name, with an X.yml sidecar, then takes the new
+    # documents on through transcribe, classify, review and stow (or
+    # --through STAGE), as `filez4eva transcribe` would with their IDs (see
+    # runner)
 
     name = 'ingest'
     summary = 'move files into the intake, then file them'
-    description = """
-        Move a file, or the non-hidden files at the top level of a
-        directory, into the intake under a time-stamped name, and write an
-        X.yml sidecar next to each one recording when it was ingested, its
-        original name, its creation time (where the OS provides one) and
-        modified time, and any source metadata (--meta flags and a YAML
-        mapping on stdin). An Ingesting FILE line goes to stderr before
-        each file is moved. The intake is set with the `intake:`
-        configuration key (default ~/.filez4eva/intake).
 
-        Everything forward: the new documents are then transcribed in one
-        batch, and taken one at a time through classify, review and stow,
-        as `filez4eva transcribe ID ...` would, and each destination is
-        printed. --through STAGE stops each document after STAGE:
-        `filez4eva ingest --through ingest PATH` just ingests (printing
-        each new path), and `filez4eva ingest --through classify -c NAME
-        ~/Scans` is the unattended batch, ready for `filez4eva review`.
-        The later stages' options apply as for the stage commands, e.g.
-        `filez4eva ingest --manual -c accounts ~/Desktop/bill.pdf`, except
-        that stdin stays the source metadata: a given-data record on stdin
-        works only on the stage commands, after ingest."""
+    # The run after ingest may prompt, as a stage command's does
+    interactive = True
 
     # KEY=VALUE strings from repeated --meta flags
-    meta: list = None
-
-    # File or directory to ingest (required, but optional to the parser so
-    # that `filez4eva ingest --help` works)
-    path: str = None
+    meta: list[str] = Input(
+        short='m', help='source metadata to record in X.yml (repeatable)')
 
     # --through STAGE (None for stow) and the later stages' options, as on
     # the stage commands
-    through: str = None
-    cabinet: str = None
-    date: str = None
-    field: list = None
-    manual: bool = False
+    through: str = through_input('ingest')
+    cabinet: str = cabinet_input()
+    date: str = date_input()
+    field: list[str] = field_input()
+    manual: bool = manual_input()
+
+    # File or directory to ingest: asked for at a terminal if not given
+    path: str = Input(positional=True, required=True,
+                      label='File or directory to ingest',
+                      help='a file, or a directory (top level only)')
 
     # The stage command that takes the new documents on after ingest, set
-    # by handle_vals; None with --through ingest
+    # by prepare; None with --through ingest
     runner = None
 
     @classmethod
-    def add_args(cls, parser: WizParser):
-        super().add_args(parser)
-        # Imported here: the stage module imports this one
-        from filez4eva.stage import HELP_WIDTH, add_forward_args, forward_help
-        parser.description += '\n\n' + '\n\n'.join(
-            fill(text, HELP_WIDTH)
-            for text in forward_help(manual_ok=True, stdin=False))
-        parser.add_argument('--meta', '-m', action='append',
-                            metavar='KEY=VALUE',
-                            help='source metadata to record in X.yml '
-                            '(repeatable)')
-        add_forward_args(parser, cls.name, manual_ok=True)
-        parser.add_argument('path', nargs='?',
-                            help='a file, or a directory (top level only)')
+    def more_help(cls) -> str:
+        """The later stages' paragraphs, as on the stage commands (see
+        forward_help), after the docstring"""
+        return '\n\n'.join(fill(text, HELP_WIDTH) for text in
+                           forward_help(manual_ok=True, stdin=False))
 
-    def handle_vals(self):
-        super().handle_vals()
-        if not self.path:
-            raise Filez4EvaError(
-                "ingest needs a path: a file, or a directory")
+    def prepare(self):
+        super().prepare()
         # Imported here: the stage module imports this one
         from filez4eva.stage import check_through
         check_through(self.name, self.through or 'stow', self.manual)
@@ -393,6 +392,7 @@ class IngestCommand(Filez4EvaCommand):
         # Flags win over stdin. Stdin is read once, for every file.
         self.source = self.stdin_mapping()
         self.source.update(parse_meta(self.meta))
+        self.runner = None
         if self.through != self.name:
             self.runner = self.make_runner()
 
@@ -409,7 +409,6 @@ class IngestCommand(Filez4EvaCommand):
             date=self.date, field=self.field, manual=self.manual)
         runner.name = self.name
         runner.use_stdin = False
-        runner.handle_vals()
         runner.prepare()
         return runner
 

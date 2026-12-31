@@ -12,7 +12,7 @@ import sys
 from textwrap import fill
 
 import yaml
-from wizlib.parser import WizParser
+from wizlib.inputs import Input
 from wizlib.ui.shell_ui import Emphasis
 
 from filez4eva.command import Filez4EvaCommand
@@ -23,20 +23,15 @@ from filez4eva.command.ingest_command import (
 from filez4eva.documents import Documents, NotIngested, document_id
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import DATE_FIELD, FIELD_NAME, Field, check_value
-
-
-# Every stage, in pipeline order. A document's progress is the latest one
-# recorded in its results.
-STAGES = ('ingest', 'transcribe', 'classify', 'review', 'stow')
+from filez4eva.forward import (
+    HELP_WIDTH, STAGES, STOW, cabinet_input, date_input, field_input,
+    forward_help, manual_input, through_input)
 
 # The stage before which a document's cabinet must be known
 CLASSIFY = 'classify'
 
 # The stage that prompts: a run with no terminal stops before it
 REVIEW = 'review'
-
-# The last stage, where every run ends unless --through says otherwise
-STOW = 'stow'
 
 # Stage of the batch that runs on every selected document before any later
 # stage starts on any of them
@@ -56,9 +51,6 @@ GIVEN_STAGES = (CLASSIFY, REVIEW)
 
 # Status label for documents recorded straight from complete given data
 GIVEN_DONE = 'Given'
-
-# Line width of the generated paragraphs of `filez4eva COMMAND --help`
-HELP_WIDTH = 68
 
 
 def load_sidecar(path: Path) -> dict:
@@ -213,106 +205,19 @@ def check_through(stage: str, through: str, manual: bool = False):
             "review or stow with it")
 
 
-def add_forward_args(parser: WizParser, stage: str, manual_ok: bool):
-    """Add the options of the stages after a command's own: --through,
-    --cabinet, --date, --field and (for manual_ok) --manual"""
-    parser.add_argument(
-        '--through', metavar='STAGE', choices=STAGES,
-        help="stop each document after this stage (one of "
-        + ', '.join(STAGES[STAGES.index(stage):]) + "). Default: stow")
-    parser.add_argument(
-        '--cabinet', '-c', metavar='NAME',
-        help="the cabinet of every document in the run that has none saved "
-        "yet, instead of a prompt for each one")
-    parser.add_argument(
-        '--date', '-d', metavar='DATE',
-        help="given data: the date of every document in the run, as "
-        "YYYYMMDD")
-    parser.add_argument(
-        '--field', '-f', action='append', metavar='NAME=VALUE',
-        help="given data: the value of a field for every document in the "
-        "run (repeatable)")
-    if manual_ok and stage == STOW:
-        parser.add_argument(
-            '--manual', action='store_true',
-            help="file without the AI: a document with complete given "
-            "data is ready to stow with no transcript or classify result "
-            "(no API key needed, any file type); nothing is prompted for")
-    elif manual_ok:
-        parser.add_argument(
-            '--manual', action='store_true',
-            help="file without the AI: no transcribe or classify (no API "
-            "key needed, any file type); type the record in at the field "
-            "prompts, which start blank (or with the given values), then "
-            "confirm it at the review menu")
-
-
-def forward_help(manual_ok: bool, stdin: bool = True,
-                 stage: str = None) -> list:
-    """Paragraphs of `filez4eva COMMAND --help` on the later stages,
-    shared by the stage commands and ingest: no terminal, the cabinet,
-    given data, --manual (for manual_ok) and progress. Without stdin,
-    given data doesn't come from stdin (ingest's stdin is source
-    metadata). stage is the command's own stage: stow's --manual
-    prompts for nothing."""
-    record = " and a YAML record on stdin (`cabinet`, and the fields " \
-        "under `data`)" if stdin else ""
-    flags = "; flags win over stdin" if stdin else ""
-    paragraphs = [
-        "No terminal: a run that can't prompt (no terminal) stops each "
-        "document that needs a review before review, ready for "
-        "`filez4eva review`, says so on stderr and exits 0. A document "
-        "whose given data is complete needs no review, so it is still "
-        "stowed.",
-        "Cabinet: each document's cabinet is chosen before it is "
-        "classified, and saved in its X.yml sidecar: the cabinet "
-        "already saved for it; otherwise --cabinet; otherwise the "
-        "only cabinet, if just one is configured; otherwise a "
-        "Cabinet prompt for that document (empty input skips it). "
-        "The model never picks the cabinet. A --cabinet that "
-        "differs from the one saved for a document fails that "
-        "document.",
-        f"Given data: --cabinet, --date, --field NAME=VALUE "
-        f"(repeatable){record} apply to every document in the "
-        f"run{flags}. The values are saved with each document before "
-        "it is classified, and the model is asked only for the "
-        "cabinet's other fields. Review shows them marked (given). "
-        "With the cabinet and every field given, the record is saved "
-        "as reviewed with no model call and no menu. A value that "
-        "differs from one already given for a document, or any value "
-        "for a document already classified, fails that document "
-        "(equal values are fine)."]
-    if manual_ok and stage == STOW:
-        paragraphs.append(
-            "Manual: with --manual, a document whose given data is "
-            "complete (the cabinet and every field) is ready to stow even "
-            "if it has no transcript or classify result, so no API key is "
-            "needed and any file type will do; it is stowed with the "
-            "given record. Nothing is prompted for: a document without "
-            "complete given data still needs a review, and to type its "
-            "fields in, run filez4eva review --manual ID. A reviewed "
-            "document needs no transcript to be stowed.")
-    elif manual_ok:
-        paragraphs.append(
-            "Manual: with --manual, nothing is transcribed or "
-            "classified, so no API key is needed and any file type "
-            "will do. The cabinet is chosen as above, then each field "
-            "of the cabinet is prompted for, blank or with its given "
-            "value, before the review menu; redo changes the cabinet "
-            "and prompts again. A classify result the document already "
-            "has is ignored and kept. In a run that goes on to review, a "
-            "file of a type transcribe can't handle (e.g. .docx) is filed "
-            "this way without --manual, after a note on stderr, and has "
-            "no transcript.")
-    paragraphs.append(
-        "Progress: on stderr, a line before each stage starts on a "
-        "document, naming it and its original name (e.g. Transcribing "
-        "NAME (ORIGINAL NAME)), and Stowed to PATH after stowing. While "
-        "the model transcribes or classifies a document, a spinner shows "
-        "the seconds elapsed if stderr is a terminal. Stdout has only the "
-        "paths from the run's last stage: the stowed paths, unless "
-        "--through stops earlier.")
-    return paragraphs
+def documents_input(stage: str = None) -> Input:
+    """The documents named to a stage command whose own stage is stage
+    (positional, any number)"""
+    default = ("ready to stow" if stage == STOW
+               else "not reviewed yet or still in the intake after review"
+               if stage == REVIEW
+               else f"at {stage or 'its stage'} that hasn't had it yet")
+    return Input(
+        positional=True,
+        help="a document in the intake or stowed: its ID, its name in "
+        "the intake, its transcript's or sidecar's, or a path to any of "
+        "those in the intake or its archive (taken in the order given). "
+        "Default: every document in the intake " + default)
 
 
 class NotDone(Exception):
@@ -336,7 +241,48 @@ class StageCommand(Filez4EvaCommand):
     key under `results`), `done` (the status label, e.g. 'Transcribed') and
     `doing`, and implements `act`. A run of any stage command takes each
     document at its stage through it and every later one, through stow (or
-    --through STAGE), and never runs an earlier stage: see run."""
+    --through STAGE), and never runs an earlier stage: see run. A subclass
+    redeclares `through` and `documents` for its stage (their help names
+    it), and `manual` (NO_INPUT for the commands without --manual)."""
+
+    # A stage command may prompt in the middle of a run, for each document:
+    # for its cabinet, and at review's menu and field prompts. So it needs
+    # a person at a terminal, and isn't offered to other programs (a run
+    # with no terminal on the command line stops before review).
+    interactive = True
+
+    # The declared inputs, in the order of `filez4eva COMMAND --help`
+
+    # --through STAGE: the last stage of the run (None for stow)
+    through: str = through_input()
+
+    # Cabinet given with --cabinet (or `cabinet` on stdin) for every
+    # document in the run (stages after transcribe only)
+    cabinet: str = cabinet_input()
+
+    # Given data for every document in the run (stages after transcribe
+    # only): the date, as YYYYMMDD, from --date
+    date: str = date_input()
+
+    # NAME=VALUE strings from repeated --field flags
+    field: list[str] = field_input()
+
+    # --manual: no transcribe or classify; the record is typed in at
+    # blank (or given) prompts
+    manual: bool = manual_input()
+
+    # The documents named on the command line (each an ID, a name in the
+    # intake, or a path; see Documents.find), in the intake or stowed, to
+    # work on in the order given. None or empty (and no --stowed) for every
+    # document in the intake.
+    documents: list[str] = documents_input()
+
+    # --stowed PATH: where stowed documents (or their transcripts) were
+    # stowed, to redo them, after the documents named by ID. One or more
+    # after each --stowed, so a shell glob works (see Filez4EvaApp).
+    stowed: list[str] = Input(
+        help="a stowed document to redo, by where it, or its transcript, "
+        "was stowed (one or more; repeatable)")
 
     # Key under `results` in X.yml
     stage: str = None
@@ -363,15 +309,8 @@ class StageCommand(Filez4EvaCommand):
     # The last stage line sent, so the same line isn't sent twice in a row
     announced: str = None
 
-    # --through STAGE: the last stage of the run (None for stow)
-    through: str = None
-
     # True for the commands that take --manual (review and stow)
     manual_ok: bool = False
-
-    # --manual: no transcribe or classify; the record is typed in at
-    # blank (or given) prompts
-    manual: bool = False
 
     # The documents of this run filed as under --manual (see manual_for):
     # the ones transcribe can't handle (an unsupported file type) in a run
@@ -384,16 +323,6 @@ class StageCommand(Filez4EvaCommand):
     # The named documents in the intake that haven't reached this stage,
     # with the error each one fails with (see select and needs)
     waiting: dict = None
-
-    # The documents named on the command line (each an ID, a name in the
-    # intake, or a path; see Documents.find), in the intake or stowed, to
-    # work on in the order given. None or empty (and no --stowed) for every
-    # document in the intake.
-    documents: list = None
-
-    # --stowed PATH: where stowed documents (or their transcripts) were
-    # stowed, to redo them, after the documents named by ID
-    stowed: list = None
 
     # The stowed documents named (by ID or --stowed), by their path in the
     # intake, set by select (see filez4eva.unstow_command.Stowed)
@@ -427,17 +356,6 @@ class StageCommand(Filez4EvaCommand):
     # (self for this command's own stage), set by prepare
     pipeline: list = None
 
-    # Cabinet given with --cabinet (or `cabinet` on stdin) for every
-    # document in the run (stages after transcribe only)
-    cabinet: str = None
-
-    # Given data for every document in the run (stages after transcribe
-    # only): the date, as YYYYMMDD, from --date
-    date: str = None
-
-    # NAME=VALUE strings from repeated --field flags
-    field: list = None
-
     # The field values given for every document in the run, by name (date
     # included), checked and normalized; set by read_given
     given_data: dict = None
@@ -446,7 +364,7 @@ class StageCommand(Filez4EvaCommand):
     # have; names only on stdin that its cabinet lacks are ignored
     flagged: tuple = ()
 
-    # The cabinets, by name, loaded by handle_vals when the run reaches
+    # The cabinets, by name, loaded by prepare when the run reaches
     # classify
     cabinets: dict = None
 
@@ -533,25 +451,10 @@ class StageCommand(Filez4EvaCommand):
         return '\n\n'.join(fill(text, HELP_WIDTH) for text in paragraphs)
 
     @classmethod
-    def add_args(cls, parser: WizParser):
-        super().add_args(parser)
-        parser.description = (parser.description or '') + '\n\n' + \
-            cls.selection_help()
-        add_forward_args(parser, cls.stage, cls.manual_ok)
-        parser.add_argument(
-            'documents', nargs='*', metavar='ID',
-            help="a document in the intake or stowed: its ID, its name in "
-            "the intake, its transcript's or sidecar's, or a path to any of "
-            "those in the intake or its archive (taken in the order given). "
-            "Default: every document in the intake "
-            + ("ready to stow" if cls.stage == STOW
-               else "not reviewed yet or still in the intake after review"
-               if cls.stage == REVIEW
-               else f"at {cls.stage} that hasn't had it yet"))
-        parser.add_argument(
-            '--stowed', action='extend', nargs='+', metavar='PATH',
-            help="a stowed document to redo, by where it, or its "
-            "transcript, was stowed (one or more; repeatable)")
+    def more_help(cls) -> str:
+        """selection_help, after the command's docstring (nothing for the
+        base class, which has no stage)"""
+        return cls.selection_help() if cls.stage else ''
 
     @property
     def last(self) -> str:
@@ -562,8 +465,13 @@ class StageCommand(Filez4EvaCommand):
         """True if the run goes as far as the stage"""
         return STAGES.index(self.last) >= STAGES.index(stage)
 
-    def handle_vals(self):
-        super().handle_vals()
+    def check_settings(self):
+        """Check what the command needs before any file is touched:
+        --through (and --manual) for its stage, the intake setting, and,
+        when the run reaches classify, the cabinets (loaded into
+        self.cabinets). Raises Filez4EvaError. Called by prepare on the
+        command being run and on each one it builds for the run (see
+        pipeline); a subclass adds its own checks."""
         check_through(self.stage, self.last, self.manual)
         # Check the intake setting before any file is touched
         intake_path(self.app.config)
@@ -576,12 +484,14 @@ class StageCommand(Filez4EvaCommand):
             self.cabinets = load_cabinets(self.app.config)
 
     def prepare(self):
-        """Build the run's stage commands (see pipeline), from transcribe to
-        the last stage, check their configuration and read the given data,
-        before any file is touched. Under --manual, there is no transcribe
-        or classify (so no AI configuration to check). Done once."""
-        if self.pipeline is not None:
-            return
+        """Check the settings (see check_settings), build the run's stage
+        commands (see pipeline), from transcribe to the last stage, check
+        their settings and read the given data, before any file is
+        touched. Under --manual, there is no transcribe or classify (so no
+        AI configuration to check). Raises Filez4EvaError; reads, but
+        changes nothing, so it can run again."""
+        super().prepare()
+        self.check_settings()
         classes = stage_classes()
         pipeline = []
         for stage in STAGES[1:STAGES.index(self.last) + 1]:
@@ -592,7 +502,7 @@ class StageCommand(Filez4EvaCommand):
                 continue
             command = classes[stage](self.app)
             command.manual = self.manual
-            command.handle_vals()
+            command.check_settings()
             pipeline.append(command)
         self.pipeline = pipeline
         if self.reaches(CLASSIFY):
@@ -1367,8 +1277,8 @@ class StageCommand(Filez4EvaCommand):
         on; at the end the lines are printed and Filez4EvaError is raised.
         act may leave a document without its stage (NotDone, counted under
         its label) or end the run early (StopRun). Documents stopped before
-        review for want of a terminal are noted on stderr."""
-        self.prepare()
+        review for want of a terminal are noted on stderr. prepare must
+        have run (WizLib runs it before execute)."""
         # Documents filed by hand (see by_hand), shared with the run's
         # other commands (review files them as under --manual)
         self.by_hand = set()

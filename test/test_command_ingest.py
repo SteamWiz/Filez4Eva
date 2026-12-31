@@ -21,7 +21,7 @@ from filez4eva.command.ingest_command import (
     intake_dir, intake_lock, is_companion, is_ingested, now, parse_meta,
     read_sidecar, sidecar_path, stamp_name, write_sidecar)
 from filez4eva.error import Filez4EvaError
-from test import plain
+from test import plain, run
 
 
 NOW = 'filez4eva.command.ingest_command.now'
@@ -226,7 +226,7 @@ class TestIngestCommand(WizLibTestCase):
         command = IngestCommand(app, path=str(path), **vals)
         with self.patchout(), self.patcherr() as e, \
                 self.patch_stream(stdin):
-            result = command.execute()
+            result = run(command)
             e.seek(0)
             return result, command, e.read()
 
@@ -800,6 +800,30 @@ class TestIngestCommand(WizLibTestCase):
         out, err, code = self.run_app(str(self.source / 'missing.pdf'))
         self.assertEqual(code, 1)
         self.assertIn('must exist', err)
+
+    def test_path_asked_for_at_a_terminal(self):
+        # WizLib 5: the path is a required input; at a terminal, the command
+        # line asks for it
+        source = self.make('scan.pdf')
+        with self.patch_terminal(), \
+                patch('wizlib.ui.shell_ui.ShellUI.get_text',
+                      return_value=str(source)) as get_text:
+            out, err, code = self.run_app()
+        self.assertEqual(code, 0)
+        get_text.assert_called_once()
+        self.assertEqual(get_text.call_args.args[0],
+                         'File or directory to ingest: ')
+        self.assertEqual(out.strip(),
+                         str(self.intake / f'{STAMP}.pdf'))
+        self.assertFalse(source.exists())
+
+    def test_path_without_a_terminal(self):
+        # WizLib 5: without a terminal, what is missing goes to stderr,
+        # with exit status 2, and nothing runs
+        out, err, code = self.run_app()
+        self.assertEqual((out, code), ('', 2))
+        self.assertEqual(err, 'missing path: File or directory to ingest\n')
+        self.assertFalse(self.intake.exists())
 
     def test_symlink_argument_is_error(self):
         target = self.make('real.pdf')

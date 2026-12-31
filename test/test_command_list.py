@@ -16,6 +16,8 @@ from filez4eva.command.list_command import (
     ListCommand, file_type, heading, shorten)
 from filez4eva.error import Filez4EvaError
 
+from test import run
+
 
 # Documents in the intake, oldest first
 FIRST = '20261025-140307-042'
@@ -297,14 +299,15 @@ class TestIntake(ListTestCase):
         with patch('filez4eva.command.list_command.top_level_documents',
                    side_effect=PermissionError('denied')):
             with self.assertRaises(Filez4EvaError) as raised:
-                ListCommand(app).execute()
+                run(ListCommand(app))
         self.assertIn('Could not read intake', str(raised.exception))
         self.assertIn('denied', str(raised.exception))
 
     def test_takes_no_arguments(self):
         out, err, code = start('list', FIRST, intake=self.intake)
-        self.assertEqual((out, code), ('', 1))
-        self.assertIn(f'unrecognized arguments: list {FIRST}', err)
+        # WizLib 5: a usage error exits with status 2
+        self.assertEqual((out, code), ('', 2))
+        self.assertIn(f'unrecognized arguments: {FIRST}', err)
 
     def test_bad_intake_setting(self):
         out, err, code = start('list', intake='relative/intake')

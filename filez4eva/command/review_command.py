@@ -13,8 +13,9 @@ from filez4eva.command.ingest_command import sidecar_path, write_sidecar
 from filez4eva.command.transcribe_command import transcript_path
 from filez4eva.error import Filez4EvaError
 from filez4eva.fields import Field, normalize_value
+from filez4eva.forward import through_input
 from filez4eva.stage import (
-    CLASSIFY, GIVEN, NotDone, StageCommand, StopRun,
+    CLASSIFY, GIVEN, NotDone, StageCommand, StopRun, documents_input,
     given_values, load_sidecar, record_result, saved_cabinet, stage_line)
 from filez4eva.stow import Stower, valid_date
 
@@ -42,18 +43,7 @@ def proposal(results: dict) -> dict:
 
 
 class ReviewCommand(StageCommand):
-    """Show the proposed record of the documents in the intake that are
-    classified, or the ones named by ID, to confirm as it is, update, or
-    redo with another cabinet, then stow them (see StageCommand.run).
-    Never transcribes or classifies a document first. Records
-    results.review (the saved cabinet and data) in each document's X.yml.
-    A document that already has a review (named by ID, or still in the
-    intake, e.g. after a failed stow) has it re-opened; with no classify
-    result to propose from, as under --manual."""
-
-    name = 'review'
-    summary = 'confirm, update or redo the proposed records'
-    description = """
+    """
         Show each classified document's proposed record, then choose:
         confirm (save it as it is), update (edit the field values at
         pre-filled prompts), redo (change the cabinet and classify the
@@ -88,13 +78,29 @@ class ReviewCommand(StageCommand):
         given value, as if update had been chosen, then the menu follows
         (see Manual below). A document of a type transcribe can't handle
         (e.g. .docx) is reviewed the same way without --manual: it is
-        neither transcribed nor classified, and has no transcript."""
+        neither transcribed nor classified, and has no transcript.
+    """
+
+    # Show the proposed record of the documents in the intake that are
+    # classified, or the ones named by ID, to confirm as it is, update, or
+    # redo with another cabinet, then stow them (see StageCommand.run).
+    # Never transcribes or classifies a document first. Records
+    # results.review (the saved cabinet and data) in each document's X.yml.
+    # A document that already has a review (named by ID, or still in the
+    # intake, e.g. after a failed stow) has it re-opened; with no classify
+    # result to propose from, as under --manual.
+
+    name = 'review'
+    summary = 'confirm, update or redo the proposed records'
     stage = 'review'
     done = 'Reviewed'
     doing = 'Reviewing'
     # show's heading is the stage line
     heading = True
     manual_ok = True
+
+    through: str = through_input('review')
+    documents: list[str] = documents_input('review')
 
     # No Enter default: every action takes its own key
     ACTION_CHOOSER = Chooser('', '', {'c': 'confirm', 'u': 'update',
@@ -164,7 +170,7 @@ class ReviewCommand(StageCommand):
                 'data': {field.name: data[field.name]
                          for field in cabinet.fields}}
 
-    def confirm(self, proposed: dict):
+    def accept(self, proposed: dict):
         """Return results.review for the proposed record as it is, without
         prompting: the document's saved cabinet and the proposed value of
         each of its fields (other fields normalized). If a field has no
@@ -211,7 +217,7 @@ class ReviewCommand(StageCommand):
         """The classify command redo uses, its configuration checked"""
         if self._classifier is None:
             classifier = ClassifyCommand(self.app)
-            classifier.handle_vals()
+            classifier.check_settings()
             self._classifier = classifier
         return self._classifier
 
@@ -342,7 +348,7 @@ class ReviewCommand(StageCommand):
                     self.app.ui.send(path.name)
                     continue
             else:
-                review = self.confirm(proposed)
+                review = self.accept(proposed)
                 if review is None:
                     continue
             record_result(path, self.stage, review)

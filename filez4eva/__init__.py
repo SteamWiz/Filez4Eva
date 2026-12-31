@@ -1,14 +1,85 @@
 from argparse import RawDescriptionHelpFormatter
 
 from wizlib.app import WizApp
-from wizlib.stream_handler import StreamHandler
 from wizlib.config_handler import ConfigHandler
+from wizlib.parser import WizParser
+from wizlib.stream_handler import StreamHandler
 from wizlib.ui_handler import UIHandler
 
 from filez4eva.command import Filez4EvaCommand
 
 
-class Filez4EvaApp(WizApp):
+# The metavars of `filez4eva COMMAND --help`, by input attribute (WizLib
+# would show an option's name in capitals, and a positional's name)
+METAVARS = {
+    'documents': 'ID',
+    'stowed': 'PATH',
+    'through': 'STAGE',
+    'cabinet': 'NAME',
+    'field': 'NAME=VALUE',
+    'meta': 'KEY=VALUE',
+}
+
+# List inputs whose option takes one or more values each time, extending
+# the list (`--stowed PATH ...`, so a shell glob works). WizLib renders a
+# list option as one value per option (`--stowed A --stowed B`), which
+# still works.
+SEVERAL = ('stowed',)
+
+
+class CommandParser(WizParser):
+    """The parser of one command, as WizLib renders it from the command's
+    declared inputs, with the help as Filez4Eva shows it: the description
+    (the command's docstring) keeps its paragraphs and line breaks, the
+    arguments have the metavars in METAVARS, and the inputs in SEVERAL take
+    one or more values after their option"""
+
+    def __init__(self, **vals):
+        vals.setdefault('formatter_class', RawDescriptionHelpFormatter)
+        super().__init__(**vals)
+
+    def add_argument(self, *names, **options):
+        dest = options.get('dest') or names[0]
+        if dest in METAVARS:
+            options['metavar'] = METAVARS[dest]
+        if dest in SEVERAL and options.get('action') == 'append':
+            options['action'] = 'extend'
+            options['nargs'] = '+'
+        return super().add_argument(*names, **options)
+
+
+class AppParser(WizParser):
+    """The app's parser, whose commands' parsers are CommandParsers. The
+    commands are listed in its description (see Filez4EvaApp.parser_for),
+    so not again under the positional arguments."""
+
+    def add_subparsers(self, **kwargs):
+        kwargs.setdefault('parser_class', CommandParser)
+        action = super().add_subparsers(**kwargs)
+        add_parser = action.add_parser
+
+        def add_command(name, **kwargs):
+            kwargs.pop('help', None)
+            return add_parser(name, **kwargs)
+        action.add_parser = add_command
+        return action
+
+
+class AppType(type):
+    """The type of Filez4EvaApp. WizLib's command line sets the app's
+    `parser` to a new WizParser and then adds the commands' parsers and the
+    app's options to it, with no hook to change how the help looks; this
+    puts the parser from Filez4EvaApp.parser_for in its place first."""
+
+    def __setattr__(cls, name, value):
+        if name == 'parser' and type(value) is WizParser:
+            value = cls.parser_for(value.prog)
+        super().__setattr__(name, value)
+
+
+class Filez4EvaApp(WizApp, metaclass=AppType):
+    """Shift scans, photos, and other files into structured folders for
+    permanent safekeeping"""
 
     base = Filez4EvaCommand
     name = 'filez4eva'
@@ -22,17 +93,16 @@ class Filez4EvaApp(WizApp):
     commands = stages + ('unstow', 'list')
 
     @classmethod
-    def initialize(cls):
-        super().initialize()
-
+    def parser_for(cls, prog: str) -> AppParser:
+        """The app's parser, before WizLib adds the commands and options,
+        with the description of `filez4eva --help`, listing the commands"""
         def line(name):
             command = cls.base.family_member('name', name)
             return f"  {name:<12}{command.summary}"
         stages = [line(name) for name in cls.stages]
         undo = line('unstow')
         show = line('list')
-        cls.parser.formatter_class = RawDescriptionHelpFormatter
-        cls.parser.description = '\n'.join([
+        description = '\n'.join([
             'Shift scans, photos and other files into structured folders,',
             'in stages:', '', *stages, '',
             'Every stage command runs its stage and every later one,',
@@ -53,3 +123,5 @@ class Filez4EvaApp(WizApp):
             'reviewing each one. Unattended: `filez4eva ingest --through',
             'classify -c NAME ~/Scans`, then `filez4eva review` later.', '',
             '`filez4eva COMMAND --help` describes a command.'])
+        return AppParser(prog=prog, description=description,
+                         formatter_class=RawDescriptionHelpFormatter)
